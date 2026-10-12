@@ -83,7 +83,7 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 				return 0, nil, e // Never delete anything when reservation fails.
 			}
 			var reserved struct {
-				ID string `json:"id"`
+				ID   string `json:"id"`
 				Name string `json:"name"`
 			}
 			if json.Unmarshal(reservation, &reserved) != nil || reserved.ID == "" || reserved.Name != cfName {

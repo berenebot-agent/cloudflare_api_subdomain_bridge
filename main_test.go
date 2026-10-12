@@ -267,7 +267,9 @@ func TestWorkerUploadsUnderItsLabel(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/accounts/account/workers/scripts":
 			cfok(w, []any{})
 		case r.Method == http.MethodPost && r.URL.Path == "/accounts/account/workers/workers":
-			var v struct{ Name string `json:"name"` }
+			var v struct {
+				Name string `json:"name"`
+			}
 			_ = json.NewDecoder(r.Body).Decode(&v)
 			reservedName = v.Name
 			cfok(w, map[string]any{"id": "immutable-new-worker-id", "name": v.Name})
@@ -1034,8 +1036,8 @@ func TestWarpRoutingEnabledShapes(t *testing.T) {
 		{`{"enabled":false,"unknown":1}`, false},
 		{`{"enabled":true,"unknown":1}`, true},
 		{`{"unexpected_setting":true}`, true}, // enabled field missing: fail closed
-		{`{"enabled":null}`, true},             // null is not disabled
-		{`{"enabled":"false"}`, true},          // malformed boolean: fail closed
+		{`{"enabled":null}`, true},            // null is not disabled
+		{`{"enabled":"false"}`, true},         // malformed boolean: fail closed
 		{`"unexpected"`, true},                // unrecognised shape fails closed
 	}
 	for _, c := range cases {
