@@ -4,3 +4,4 @@
 *.db-wal
 *.db-shm
 /bridge
+__pycache__/

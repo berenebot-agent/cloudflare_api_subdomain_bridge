@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes are documented here. This project follows
+[Keep a Changelog](https://keepachangelog.com/) loosely while pre-1.0.
+
+## [Unreleased]
+
+### Added
+
+- Opt-in live acceptance harness in `tests/live/` (never runs in CI) and a
+  clean-install Docker smoke test in `tests/docker/smoke.sh`.
+- CI workflow running gofmt, vet, tests, and race tests on pushes and pull
+  requests (previously tests ran only on release tags).
+
+### Fixed (release hardening)
+
+- DNS API now refuses tunnel-managed records for **every** client, not just
+  the record's owner, and refuses to create/rename onto tunnel hostnames —
+  a scope change can no longer expose tunnel DNS to another client.
+- DNS list excludes malformed live names (e.g. wildcard records).
+- Worker route, email rule, and tunnel creation now roll back the live
+  Cloudflare resource when recording ownership in SQLite fails, instead of
+  orphaning it; hostname publish rolls back ingress + DNS likewise.
+- Deletes clean up the ledger row when Cloudflare reports the resource is
+  already gone (404), instead of stranding it behind a permanent 502.
+- Worker label `routes` is reserved (it collides with the routes endpoints).
+- Email local parts reject `*` and leading/trailing/consecutive dots;
+  forwarding destinations are validated (local part + hostname); email list
+  re-checks current scope like delete does.
+- Client env JSON rejects trailing data after the object.
+- Tunnel service URLs reject empty query markers and out-of-range ports;
+  hostname delete tolerates legacy rows without a stored DNS ID.
+- Hardening: unauthenticated audit writes are rate-limited per source IP,
+  request logs use the escaped path (no log injection), the healthcheck
+  honours a non-default listen IP, and the SQLite file is created `0600`.
+- Dockerfile runtime stage upgrades base packages at build time (local
+  Trivy HIGH/CRITICAL count 31 → 15; the remainder are unfixed in Debian
+  bookworm and in components the bridge does not exercise).
+
+### Changed
+
+- OpenAPI document version aligned to `0.1.0-alpha` (was `1.0.0-alpha`) and
+  regenerated with `make_spec.py`.
+
+## [0.1.0-alpha] — prepared, not yet tagged
+
+First public alpha. Scope-based Cloudflare permission bridge: env-configured
+clients with per-subdomain scope and per-module permissions (DNS, Workers,
+tunnels, Email Routing), SQLite ownership ledger, single-container Docker
+deployment. Live acceptance against a real Cloudflare account is still
+outstanding (see `tests/live/README.md`); do not treat this alpha as
+production-validated until that checklist has been run.
