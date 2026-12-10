@@ -50,8 +50,11 @@ func ruleMatchesDetails(raw json.RawMessage, details string) bool {
 	if details == "" {
 		return true
 	}
-	var rule cfMailRule
-	if json.Unmarshal(raw, &rule) != nil || len(rule.Actions) != 1 {
+	var rule struct {
+		cfMailRule
+		Enabled *bool
+	}
+	if json.Unmarshal(raw, &rule) != nil || len(rule.Actions) != 1 || rule.Enabled != nil && !*rule.Enabled {
 		return false
 	}
 	a := rule.Actions[0]
@@ -99,7 +102,7 @@ func (s *Server) email(r *http.Request, c Client, p []string) (int, any, error) 
 	if len(p) == 1 {
 		switch r.Method {
 		case "GET":
-			owned, e := s.store.List(c.Name, "email_rule")
+			owned, e := s.store.List(c.ID, "email_rule")
 			if e != nil {
 				return 0, nil, e
 			}
@@ -150,8 +153,12 @@ func (s *Server) email(r *http.Request, c Client, p []string) (int, any, error) 
 				if in.Destination == "" {
 					return 0, nil, bad(400, "worker ID required")
 				}
-				if _, e := s.owned(c, "worker", in.Destination); e != nil {
+				worker, e := s.owned(c, "worker", in.Destination)
+				if e != nil {
 					return 0, nil, bad(403, "destination Worker not owned by client")
+				}
+				if _, e := s.verifyWorker(r, worker, false); e != nil {
+					return 0, nil, e
 				}
 				action = map[string]any{"type": "worker", "value": []string{in.Destination}}
 			default:
@@ -166,7 +173,7 @@ func (s *Server) email(r *http.Request, c Client, p []string) (int, any, error) 
 					return 0, nil, bad(409, "mailbox already has a rule")
 				}
 			}
-			body := map[string]any{"name": "cfb-" + c.Name + "-" + randomID(), "enabled": true, "matchers": []any{map[string]any{"type": "literal", "field": "to", "value": in.Address}}, "actions": []any{action}}
+			body := map[string]any{"name": "cfb-" + c.ID + "-" + randomID(), "enabled": true, "matchers": []any{map[string]any{"type": "literal", "field": "to", "value": in.Address}}, "actions": []any{action}}
 			raw, e := s.cf.json(r.Context(), "POST", base, body)
 			if e != nil {
 				return 0, nil, e
@@ -175,12 +182,12 @@ func (s *Server) email(r *http.Request, c Client, p []string) (int, any, error) 
 			if e != nil {
 				return 0, nil, e
 			}
-			if e = s.store.Put(Resource{Owner: c.Name, Kind: "email_rule", ID: id, Name: in.Address, Details: in.Action + ":" + in.Destination}); e != nil {
+			if e = s.store.Put(Resource{Owner: c.ID, Kind: "email_rule", ID: id, Name: in.Address, Details: in.Action + ":" + in.Destination}); e != nil {
 				cleanupCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 				_, cleanup := s.cf.json(cleanupCtx, "DELETE", base+"/"+enc(id), nil)
 				cancel()
 				if cleanup != nil {
-					log.Printf("email rule %s created but ownership persist failed (%v) and rollback failed (%v)", id, e, cleanup)
+					log.Print("email rule created but ownership persist failed and rollback failed")
 					return 0, nil, bad(502, "Email rule created but ownership could not be recorded and cleanup failed; inspect Cloudflare immediately (rule "+id+")")
 				}
 				return 0, nil, bad(502, "Email rule creation rolled back because ownership could not be recorded")
@@ -196,8 +203,8 @@ func (s *Server) email(r *http.Request, c Client, p []string) (int, any, error) 
 		}
 		raw, e := s.cf.json(r.Context(), "GET", base+"/"+enc(item.ID), nil)
 		if e != nil {
-			if isUpstream404(e) {
-				if de := s.store.Delete(c.Name, "email_rule", item.ID); de != nil {
+			if s.deletionMissing(r, "email_rule", item.ID, e) {
+				if de := s.store.Delete(c.ID, "email_rule", item.ID); de != nil {
 					return 0, nil, de
 				}
 				return 200, map[string]any{"deleted": true}, nil
@@ -216,10 +223,32 @@ func (s *Server) email(r *http.Request, c Client, p []string) (int, any, error) 
 		if _, e = s.cf.json(r.Context(), "DELETE", base+"/"+enc(item.ID), nil); e != nil {
 			return 0, nil, e
 		}
-		if e = s.store.Delete(c.Name, "email_rule", item.ID); e != nil {
+		if e = s.store.Delete(c.ID, "email_rule", item.ID); e != nil {
 			return 0, nil, e
 		}
 		return 200, map[string]any{"deleted": true}, nil
 	}
 	return 0, nil, bad(405, "method not allowed")
+}
+
+func emailReferencesWorker(raw json.RawMessage, name string) (bool, error) {
+	var rule struct {
+		Actions []struct {
+			Type  string
+			Value []string
+		}
+	}
+	if json.Unmarshal(raw, &rule) != nil || rule.Actions == nil {
+		return false, bad(502, "Cloudflare returned an invalid Email Routing rule")
+	}
+	for _, action := range rule.Actions {
+		if action.Type == "worker" {
+			for _, value := range action.Value {
+				if value == name {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
 }

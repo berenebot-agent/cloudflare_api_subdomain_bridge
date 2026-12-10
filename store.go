@@ -9,16 +9,16 @@ import "C"
 import (
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"sync"
 	"unsafe"
 )
 
-// Store holds only bridge ownership metadata and audit events. No client secrets are stored.
+// Store persists configuration, credentials, ownership and activity.
 type Store struct {
-	mu sync.Mutex
-	db *C.sqlite3
+	mu   sync.Mutex
+	db   *C.sqlite3
+	path string
 }
 type Resource struct {
 	Owner   string `json:"owner"`
@@ -29,6 +29,20 @@ type Resource struct {
 }
 
 func OpenStore(path string) (*Store, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	err = file.Chmod(0600)
+	file.Close()
+	if err != nil {
+		return nil, err
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err = os.Chmod(path+suffix, 0600); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
 	cpath := C.CString(path)
 	defer C.free(unsafe.Pointer(cpath))
 	var db *C.sqlite3
@@ -40,53 +54,23 @@ func OpenStore(path string) (*Store, error) {
 		}
 		return nil, errors.New(msg)
 	}
-	s := &Store{db: db}
-	if err := s.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS resources(owner TEXT NOT NULL,kind TEXT NOT NULL,id TEXT PRIMARY KEY,name TEXT NOT NULL,details TEXT NOT NULL DEFAULT ''); CREATE INDEX IF NOT EXISTS resources_owner_kind ON resources(owner,kind); CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,ts TEXT NOT NULL DEFAULT (datetime('now')),owner TEXT NOT NULL,method TEXT NOT NULL,path TEXT NOT NULL,status INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS instance(id INTEGER PRIMARY KEY CHECK(id=1),zone_id TEXT NOT NULL,account_id TEXT NOT NULL);`); err != nil {
+	s := &Store{db: db, path: path}
+	if err := s.exec(`
+		PRAGMA busy_timeout=5000;
+		PRAGMA journal_mode=WAL;
+		CREATE TABLE IF NOT EXISTS resources(owner TEXT NOT NULL,kind TEXT NOT NULL,id TEXT PRIMARY KEY,name TEXT NOT NULL,details TEXT NOT NULL DEFAULT '');
+		CREATE INDEX IF NOT EXISTS resources_owner_kind ON resources(owner,kind);
+		CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY,ts TEXT NOT NULL DEFAULT (datetime('now')),owner TEXT NOT NULL,operation TEXT NOT NULL,resource TEXT NOT NULL,status INTEGER NOT NULL);
+		CREATE INDEX IF NOT EXISTS activity_owner_id ON activity(owner,id DESC);
+		CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS clients(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+	`); err != nil {
 		s.Close()
 		return nil, err
-	}
-	// The ledger holds email addresses and ownership metadata even though it
-	// holds no secrets; keep it owner-only regardless of the process umask.
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Chmod(path+suffix, 0600)
 	}
 	return s, nil
 }
 
-// BindInstance records the single Cloudflare account/zone this database belongs
-// to. It refuses to run a database that is already bound to a different
-// instance so stale ownership records are never applied to the wrong account.
-func (s *Store) BindInstance(zoneID, accountID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st, e := s.prepare(`SELECT zone_id,account_id FROM instance WHERE id=1`)
-	if e != nil {
-		return e
-	}
-	rc := C.sqlite3_step(st)
-	if rc == C.SQLITE_ROW {
-		z := C.GoString((*C.char)(unsafe.Pointer(C.sqlite3_column_text(st, 0))))
-		a := C.GoString((*C.char)(unsafe.Pointer(C.sqlite3_column_text(st, 1))))
-		C.sqlite3_finalize(st)
-		if z != zoneID || a != accountID {
-			return fmt.Errorf("database is bound to zone %s / account %s but configured for zone %s / account %s; use a fresh BRIDGE_DATA_DIR or restore the matching configuration", z, a, zoneID, accountID)
-		}
-		return nil
-	}
-	C.sqlite3_finalize(st)
-	if rc != C.SQLITE_DONE {
-		return errors.New(C.GoString(C.sqlite3_errmsg(s.db)))
-	}
-	ins, e := s.prepare(`INSERT INTO instance(id,zone_id,account_id) VALUES(1,?,?)`, zoneID, accountID)
-	if e != nil {
-		return e
-	}
-	defer C.sqlite3_finalize(ins)
-	if C.sqlite3_step(ins) != C.SQLITE_DONE {
-		return errors.New(C.GoString(C.sqlite3_errmsg(s.db)))
-	}
-	return nil
-}
 func (s *Store) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -254,40 +238,131 @@ func (s *Store) Delete(owner, kind, id string) error {
 	return nil
 }
 
-// auditMaxRows caps the audit table so it cannot grow without bound and compete
-// with the ownership ledger for disk. Older rows are pruned opportunistically.
-const auditMaxRows = 50000
-
-func (s *Store) Audit(owner, method, path string, status int) error {
+func (s *Store) write(query string, args ...string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st, e := s.prepare(`INSERT INTO audit(owner,method,path,status) VALUES(?,?,?,?)`, owner, method, path, fmt.Sprint(status))
-	if e != nil {
-		return e
-	}
-	rc := C.sqlite3_step(st)
-	C.sqlite3_finalize(st)
-	if rc != C.SQLITE_DONE {
-		return errors.New(C.GoString(C.sqlite3_errmsg(s.db)))
-	}
-	if C.sqlite3_changes(s.db) > 0 {
-		if e := s.pruneAudit(); e != nil {
-			log.Printf("audit prune failed: %v", e)
-		}
-	}
-	return nil
+	return s.step(query, args...)
 }
 
-// pruneAudit drops the oldest audit rows once the table exceeds the cap. It is
-// best-effort: failures are returned for logging but never break a request.
-func (s *Store) pruneAudit() error {
-	st, e := s.prepare(`DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?`, fmt.Sprint(auditMaxRows))
-	if e != nil {
-		return e
+func (s *Store) step(query string, args ...string) error {
+	st, err := s.prepare(query, args...)
+	if err != nil {
+		return err
 	}
 	defer C.sqlite3_finalize(st)
 	if C.sqlite3_step(st) != C.SQLITE_DONE {
 		return errors.New(C.GoString(C.sqlite3_errmsg(s.db)))
 	}
 	return nil
+}
+
+func (s *Store) read(query string, args ...string) ([][]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.prepare(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer C.sqlite3_finalize(st)
+	rows := [][]string{}
+	for {
+		switch C.sqlite3_step(st) {
+		case C.SQLITE_DONE:
+			return rows, nil
+		case C.SQLITE_ROW:
+			row := make([]string, int(C.sqlite3_column_count(st)))
+			for i := range row {
+				row[i] = C.GoString((*C.char)(unsafe.Pointer(C.sqlite3_column_text(st, C.int(i)))))
+			}
+			rows = append(rows, row)
+		default:
+			return nil, errors.New(C.GoString(C.sqlite3_errmsg(s.db)))
+		}
+	}
+}
+
+func (s *Store) Audit(owner, operation, resource string, status int) error {
+	return s.write(`INSERT INTO activity(owner,operation,resource,status) VALUES(?,?,?,?)`, owner, operation, resource, fmt.Sprint(status))
+}
+
+func (s *Store) removeMissing(r Resource, resource string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.exec("BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer s.exec("ROLLBACK")
+	if err := s.step(`DELETE FROM resources WHERE owner=? AND kind=? AND id=?`, r.Owner, r.Kind, r.ID); err != nil {
+		return err
+	}
+	if err := s.step(`INSERT INTO activity(owner,operation,resource,status) VALUES(?,'Removed stale '||?, ?, 200)`, r.Owner, r.Kind, resource); err != nil {
+		return err
+	}
+	return s.exec("COMMIT")
+}
+
+const pruneActivitySQL = `DELETE FROM activity WHERE ts < datetime('now', ?)`
+
+func (s *Store) pruneActivity(days int) error {
+	if days == 0 {
+		return nil
+	}
+	return s.write(pruneActivitySQL, fmt.Sprintf("-%d days", days))
+}
+
+func (s *Store) databaseSize() int64 {
+	var size int64
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if info, err := os.Stat(s.path + suffix); err == nil {
+			size += info.Size()
+		}
+	}
+	return size
+}
+
+func (s *Store) ListOwner(owner string) ([]Resource, error) {
+	rows, err := s.read("SELECT owner,kind,id,name,details FROM resources WHERE owner=? ORDER BY kind,name,id", owner)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Resource, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, Resource{Owner: row[0], Kind: row[1], ID: row[2], Name: row[3], Details: row[4]})
+	}
+	return out, nil
+}
+
+func (s *Store) deleteTunnelHost(owner, hostID, dnsID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.exec("BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer s.exec("ROLLBACK")
+	if err := s.step("DELETE FROM resources WHERE owner=? AND ((kind='tunnel_host' AND id=?) OR (kind='tunnel_dns' AND id=?))", owner, hostID, dnsID); err != nil {
+		return err
+	}
+	return s.exec("COMMIT")
+}
+
+func (s *Store) InsertResource(r Resource) error {
+	return s.write("INSERT INTO resources(owner,kind,id,name,details) VALUES(?,?,?,?,?)", r.Owner, r.Kind, r.ID, r.Name, r.Details)
+}
+
+func (s *Store) saveSettings(data string, retention int, prune bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.exec("BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer s.exec("ROLLBACK")
+	if err := s.step("INSERT INTO settings(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", data); err != nil {
+		return err
+	}
+	if prune && retention > 0 {
+		if err := s.step(pruneActivitySQL, fmt.Sprintf("-%d days", retention)); err != nil {
+			return err
+		}
+	}
+	return s.exec("COMMIT")
 }

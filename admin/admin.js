@@ -1,0 +1,535 @@
+'use strict';
+
+const $ = id => document.getElementById(id);
+const field = (form, name) => form.elements.namedItem(name);
+const labels = { dns: 'DNS', workers: 'Workers', tunnels: 'Tunnels', email: 'Email Routing' };
+const services = { dns: 'DNS', worker: 'Workers', worker_route: 'Workers', tunnel: 'Tunnels', tunnel_host: 'Tunnels', tunnel_dns: 'Tunnels', email_rule: 'Email Routing' };
+const resourceKinds = { dns: 'DNS record', worker: 'Worker', worker_route: 'Route', tunnel: 'Tunnel', tunnel_host: 'Hostname', tunnel_dns: 'Tunnel DNS', email_rule: 'Email rule' };
+const state = { csrf: '', settings: null, configured: false, editing: null, zones: [] };
+const editor = $('editor');
+const confirmation = $('confirmation');
+const connectionForm = $('connection-form');
+let previousRefresh = '';
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function button(label, action, className) {
+  const node = el('button', label, className);
+  node.type = 'button';
+  node.addEventListener('click', () => run(node, action));
+  return node;
+}
+
+async function api(path, method = 'GET', data) {
+  const headers = {};
+  if (method !== 'GET') headers['X-Bridge-Admin'] = state.csrf || 'login';
+  if (data !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch('/admin/api' + path, {
+    method, headers, body: data === undefined ? undefined : JSON.stringify(data), cache: 'no-store'
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    if (response.status === 401 && path !== '/login') showLogin();
+    throw new Error(result.error || 'Request failed.');
+  }
+  return result;
+}
+
+function message(text, failed = false) {
+  $('notice').textContent = text;
+  $('notice').classList.toggle('error', failed);
+  $('notice').hidden = !text;
+}
+
+async function run(control, action, inlineError) {
+  if (control.disabled) return;
+  control.disabled = true;
+  if (inlineError) inlineError.textContent = '';
+  try {
+    await action();
+  } catch (error) {
+    if (inlineError) inlineError.textContent = error.message;
+    else message(error.message, true);
+  } finally {
+    control.disabled = false;
+  }
+}
+
+function submit(form, callback, inlineError) {
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    run(form.querySelector('button:not([type])'), () => callback(new FormData(form)), inlineError);
+  });
+}
+
+function showLogin() {
+  state.csrf = '';
+  state.settings = null;
+  for (const id of ['header-actions', 'navigation', 'clients', 'settings']) $(id).hidden = true;
+  $('client-list').replaceChildren();
+  $('saved-token').replaceChildren();
+  connectionForm.reset();
+  field($('client-form'), 'key').value = '';
+  editor.close();
+  confirmation.close();
+  $('login').hidden = false;
+  field($('login-form'), 'username').focus();
+}
+
+async function openSession(session) {
+  state.csrf = session.csrf;
+  state.configured = session.configured;
+  const path = location.pathname;
+  const page = path.endsWith('/settings') || !state.configured ? 'settings' : 'clients';
+  const url = '/admin/' + page;
+  if (path !== url) history.replaceState(null, '', url);
+  $('login').hidden = true;
+  $('header-actions').hidden = false;
+  $('navigation').hidden = false;
+  for (const link of $('navigation').querySelectorAll('a')) {
+    if (link.getAttribute('href') === url) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  $(page).hidden = false;
+  const docs = new URL('/docs', location.origin);
+  if (session.apiPort) docs.port = session.apiPort;
+  $('api-docs').href = docs.href;
+  await readStatus(true);
+  if (page === 'clients') await showClients();
+}
+
+submit($('login-form'), async form => {
+  const session = await api('/login', 'POST', Object.fromEntries(form));
+  $('login-form').reset();
+  message('');
+  await openSession(session);
+});
+
+$('logout').addEventListener('click', () => run($('logout'), async () => {
+  await api('/logout', 'POST');
+  history.replaceState(null, '', '/admin');
+  message('');
+  showLogin();
+}));
+
+async function copy(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Some browsers deny asynchronous clipboard access.
+    }
+  }
+  const area = el('textarea');
+  area.value = text;
+  area.setAttribute('aria-label', 'Text to copy');
+  document.body.append(area);
+  area.select();
+  try {
+    if (!document.execCommand('copy')) throw new Error('Clipboard unavailable. Reveal and select the value to copy it.');
+  } finally {
+    area.remove();
+  }
+}
+
+function secretControls(label, endpoint) {
+  const row = el('div', null, 'secret');
+  const input = el('input');
+  input.type = 'password';
+  input.readOnly = true;
+  input.autocomplete = 'off';
+  input.value = '••••••••••••••••';
+  input.setAttribute('aria-label', label);
+  row.append(el('span', label, 'secret-label'), input);
+  const reveal = button('Reveal', async () => {
+    if (input.type === 'text') {
+      input.type = 'password';
+      input.value = '••••••••••••••••';
+      reveal.textContent = 'Reveal';
+    } else {
+      input.value = (await api(endpoint)).secret;
+      input.type = 'text';
+      reveal.textContent = 'Hide';
+    }
+    reveal.setAttribute('aria-label', reveal.textContent + ' ' + label);
+  });
+  const copyButton = button('Copy', async () => {
+    const { secret } = await api(endpoint);
+    await copy(secret);
+    message(label + ' copied.');
+  });
+  reveal.setAttribute('aria-label', 'Reveal ' + label);
+  copyButton.setAttribute('aria-label', 'Copy ' + label);
+  row.append(reveal, copyButton);
+  return row;
+}
+
+function badge(text, tone) {
+  const node = el('span', text, 'status');
+  node.dataset.tone = tone;
+  return node;
+}
+
+function displayDate(value) {
+  if (!value || value.startsWith('0001-')) return 'Never';
+  return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function bytes(size) {
+  return size < 1024 ? size + ' B' : (size / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' KiB';
+}
+
+async function readStatus(fill = false, statusOnly = false) {
+  const data = await api(statusOnly ? '/settings/status' : '/settings');
+  if (data.settings) state.settings = data.settings;
+  state.configured = data.configured;
+  if (fill && data.legacy) message(data.legacy, true);
+  const connection = data.configured ? data.refresh.connection || 'Configured' : 'Cloudflare not configured';
+  $('connection-status').textContent = connection;
+  $('connection-status').dataset.tone = connection === 'Connected' ? 'good' : 'attention';
+  $('refresh-status').replaceChildren(
+    el('p', data.refresh.state || 'Waiting for refresh'),
+    el('p', 'Last successful refresh · ' + displayDate(data.refresh.lastSuccess), 'hint'),
+    el('p', data.refresh.error, 'error')
+  );
+  if (data.settings) {
+    $('activity-stats').replaceChildren(
+      el('dt', 'Activity records'), el('dd', data.activityCount),
+      el('dt', 'Estimated activity storage'), el('dd', bytes(data.activityBytes)),
+      el('dt', 'Actual database size including WAL'), el('dd', bytes(data.databaseBytes))
+    );
+  }
+  if (fill) {
+    const { cloudflare: cf, interval, retention } = data.settings;
+    for (const key of ['account', 'zone', 'domain']) field(connectionForm, key).value = cf[key];
+    $('saved-token').replaceChildren();
+    if (data.configured) $('saved-token').append(secretControls('Saved API token', '/settings/token'));
+    field($('refresh-form'), 'interval').value = interval;
+    field($('retention-form'), 'retention').value = retention;
+    $('connection-note').textContent = data.configured
+      ? 'Leave the token field empty to keep the saved token.'
+      : 'You can enter the account and zone details manually.';
+  }
+  $('test-connection').disabled = !data.configured;
+  $('refresh-now').disabled = !data.configured || ['Refreshing', 'Queued'].includes(data.refresh.state);
+  if (previousRefresh !== data.refresh.state && !['Refreshing', 'Queued'].includes(data.refresh.state)) {
+    for (const panel of document.querySelectorAll('details[data-resource-id][open]')) {
+      await showResources(panel.dataset.resourceId, panel.querySelector('.detail-body'));
+    }
+  }
+  previousRefresh = data.refresh.state;
+}
+
+function choices(select, items, placeholder, current) {
+  select.replaceChildren(new Option(placeholder, ''));
+  for (const item of items) select.add(new Option(item.name + ' · ' + item.id, item.id));
+  select.value = items.some(item => item.id === current) ? current : '';
+}
+
+function updateZones(current) {
+  const account = $('accounts').value;
+  const zones = account ? state.zones.filter(zone => zone.account?.id === account) : state.zones;
+  choices($('zones'), zones, 'Select a zone', current);
+}
+
+function discoveryFeedback(result, fallback) {
+  const lines = result.warnings?.length ? result.warnings : [fallback];
+  $('connection-feedback').replaceChildren(...lines.filter(Boolean).map(text => el('p', text)));
+}
+
+function discoverConnection() {
+  return run($('discover'), async () => {
+    const token = field(connectionForm, 'token').value.trim();
+    const { accounts, zones, warnings } = await api('/settings/discover', 'POST', { token });
+    if (token !== field(connectionForm, 'token').value.trim()) return;
+    state.zones = zones || [];
+    const list = accounts || [];
+    choices($('accounts'), list, 'Select an account', field(connectionForm, 'account').value);
+    if (list.length === 1 && !field(connectionForm, 'account').value) $('accounts').value = list[0].id;
+    if ($('accounts').value) field(connectionForm, 'account').value = $('accounts').value;
+    updateZones(field(connectionForm, 'zone').value);
+    if (state.zones.length === 1 && !field(connectionForm, 'zone').value) {
+      $('zones').value = state.zones[0].id;
+      $('zones').dispatchEvent(new Event('change'));
+    }
+    $('discovery').hidden = !list.length && !state.zones.length;
+    discoveryFeedback({ warnings }, 'Discovery complete.');
+  }, $('connection-feedback'));
+}
+
+$('discover').addEventListener('click', discoverConnection);
+field(connectionForm, 'token').addEventListener('change', event => {
+  if (event.target.value.trim().length >= 16) discoverConnection();
+});
+
+$('accounts').addEventListener('change', () => {
+  field(connectionForm, 'account').value = $('accounts').value;
+  field(connectionForm, 'zone').value = '';
+  field(connectionForm, 'domain').value = '';
+  updateZones('');
+});
+
+$('zones').addEventListener('change', () => {
+  const zone = state.zones.find(item => item.id === $('zones').value);
+  if (!zone) return;
+  field(connectionForm, 'zone').value = zone.id;
+  field(connectionForm, 'domain').value = zone.name;
+  if (zone.account?.id) {
+    $('accounts').value = zone.account.id;
+    field(connectionForm, 'account').value = zone.account.id;
+  }
+});
+
+submit(connectionForm, async form => {
+  const result = await api('/settings/connection', 'PUT', Object.fromEntries(form));
+  field(connectionForm, 'token').value = '';
+  $('discovery').hidden = true;
+  await readStatus(true);
+  discoveryFeedback(result, 'Connection saved.');
+}, $('connection-feedback'));
+
+$('test-connection').addEventListener('click', () => run($('test-connection'), async () => {
+  try {
+    const result = await api('/settings/test', 'POST');
+    discoveryFeedback(result, 'Connection verified.');
+  } finally {
+    await readStatus();
+  }
+}, $('connection-feedback')));
+
+async function savePreferences(interval, retention) {
+  await api('/settings/preferences', 'PUT', { interval, retention });
+  await readStatus();
+  message('Settings saved.');
+}
+
+submit($('refresh-form'), form => savePreferences(Number(form.get('interval')), state.settings.retention));
+submit($('retention-form'), form => savePreferences(state.settings.interval, Number(form.get('retention'))));
+$('refresh-now').addEventListener('click', () => run($('refresh-now'), async () => {
+  await api('/settings/refresh', 'POST');
+  await readStatus();
+  message('Refresh requested.');
+}));
+
+function confirmAction(title, description, label, action, resources = []) {
+  $('confirm-title').textContent = title;
+  $('confirm-text').textContent = description;
+  $('confirm-error').textContent = '';
+  const list = $('confirm-list');
+  list.replaceChildren(...resources.map(item => el('li', resourceKinds[item.kind] + ' · ' + item.name + ' · ' + item.id)));
+  list.hidden = !resources.length;
+  $('confirm-action').textContent = label;
+  $('confirm-action').onclick = () => run($('confirm-action'), async () => {
+    const cancel = confirmation.querySelector('[data-close]');
+    cancel.disabled = true;
+    try {
+      await action();
+      confirmation.close();
+    } finally {
+      cancel.disabled = false;
+    }
+  }, $('confirm-error'));
+  confirmation.showModal();
+}
+
+for (const dialog of [editor, confirmation]) {
+  dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close());
+}
+confirmation.addEventListener('cancel', event => {
+  if ($('confirm-action').disabled) event.preventDefault();
+});
+editor.addEventListener('close', () => { field($('client-form'), 'key').value = ''; });
+
+$('clear-activity').addEventListener('click', () => confirmAction(
+  'Clear activity history?', 'This will remove the activity history for all clients.', 'Clear history',
+  async () => { await api('/settings/activity', 'DELETE'); await readStatus(); message('Activity history cleared.'); }
+));
+
+$('copy-docs').addEventListener('click', () => run($('copy-docs'), async () => {
+  await copy($('api-docs').href);
+  message('API documentation URL copied.');
+}));
+
+function showEditor(client, domain) {
+  state.editing = client;
+  const form = $('client-form');
+  form.reset();
+  $('editor-title').textContent = client ? 'Edit client' : 'Add client';
+  $('editor-error').textContent = '';
+  $('editor-hint').textContent = client ? 'Leave the key empty to keep the current key.' : 'Leave the key empty to generate a secure key.';
+  field(form, 'scope').placeholder = 'app.' + domain;
+  field(form, 'scope').disabled = Boolean(client?.managedCount);
+  field(form, 'descendants').disabled = Boolean(client?.managedCount);
+  if (client?.managedCount) $('editor-hint').textContent += ' Delete managed resources before changing the scope.';
+  if (client) {
+    field(form, 'name').value = client.name;
+    field(form, 'scope').value = client.scope;
+    field(form, 'descendants').checked = client.descendants;
+    for (const field of form.querySelectorAll('[name=permissions]')) field.checked = client.permissions?.includes(field.value);
+  }
+  editor.showModal();
+}
+
+submit($('client-form'), async form => {
+  const path = state.editing ? '/clients/' + state.editing.id : '/clients';
+  await api(path, state.editing ? 'PUT' : 'POST', {
+    name: form.get('name'), scope: form.get('scope') ?? state.editing.scope,
+    descendants: state.editing?.managedCount ? state.editing.descendants : form.has('descendants'),
+    permissions: form.getAll('permissions'), key: form.get('key')
+  });
+  editor.close();
+  await showClients();
+  message('Client saved.');
+}, $('editor-error'));
+
+async function showClients() {
+  const { clients, domain, configured } = await api('/clients');
+  $('zone-summary').textContent = domain ? 'Cloudflare zone · ' + domain : 'Connect a Cloudflare zone in Settings.';
+  $('add-client').disabled = !configured;
+  $('add-client').onclick = () => showEditor(null, domain);
+  const list = $('client-list');
+  const expanded = new Set([...list.querySelectorAll('details[open]')].map(panel => panel.id));
+  if (!clients.length) {
+    list.replaceChildren(el('p', 'No clients yet.', 'card'));
+    return;
+  }
+  list.replaceChildren(...clients.map(client => clientCard(client, domain, expanded)));
+}
+
+function detailPanel(id, label, load, open) {
+  const panel = el('details');
+  panel.id = id;
+  const body = el('div', null, 'detail-body');
+  panel.append(el('summary', label), body);
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open) return;
+    body.textContent = 'Loading…';
+    try { await load(body); }
+    catch (error) { body.replaceChildren(el('p', error.message, 'error')); }
+  });
+  panel.open = open;
+  return panel;
+}
+
+function clientCard(client, domain, expanded) {
+  const endpoint = '/clients/' + client.id;
+  const card = el('article', null, 'card');
+  const head = el('div', null, 'client-head');
+  const title = el('div');
+  title.append(el('h2', client.name), badge(client.disabled ? 'Disabled' : 'Enabled', client.disabled ? 'attention' : 'good'));
+  const actions = el('div', null, 'actions');
+  const remove = button(client.managedCount ? 'Delete client and resources' : 'Delete client', async () => {
+    const data = await api(endpoint + '/resources');
+    const managed = data.resources.filter(resource => resource.managed);
+    if (!managed.length) {
+      confirmAction('Delete ' + client.name + '?', 'The client and its API key will be removed.', 'Delete client',
+        async () => { await api(endpoint, 'DELETE'); await showClients(); message('Client deleted.'); });
+      return;
+    }
+    confirmAction('Delete client and resources?', 'The bridge will disable ' + client.name + ' and attempt to delete the managed resources below. If cleanup stops, the client remains disabled and you can retry.', 'Delete client and resources',
+      async () => {
+        try { await api(endpoint + '/cleanup', 'POST', { manifest: data.manifest }); }
+        catch (error) {
+          await showClients();
+          throw new Error(error.message + ' Close this dialog and review the latest resources before retrying.');
+        }
+        await showClients();
+        message('Client and managed resources deleted.');
+      }, managed);
+  }, 'danger quiet');
+  actions.append(
+    button('Edit', () => showEditor(client, domain), 'quiet'),
+    button(client.disabled ? 'Enable' : 'Disable', async () => {
+      await api(endpoint + (client.disabled ? '/enable' : '/disable'), 'POST');
+      await showClients();
+    }, 'quiet'),
+    button('Rotate key', () => confirmAction('Rotate API key?', 'The current key for ' + client.name + ' will stop working immediately.', 'Rotate key',
+      async () => { await api(endpoint + '/rotate', 'POST'); await showClients(); message('API key rotated.'); }), 'quiet'),
+    remove
+  );
+  head.append(title, actions);
+  const tags = el('div', null, 'tags');
+  for (const permission of client.permissions || []) tags.append(el('span', labels[permission], 'tag'));
+  if (!tags.childElementCount) tags.append(el('span', 'No permissions enabled', 'tag'));
+  const resourcePanelID = 'resources-' + client.id;
+  const activityPanelID = 'activity-' + client.id;
+  const resources = detailPanel(resourcePanelID, 'Resources', async body => {
+    const managed = await showResources(client.id, body);
+    remove.textContent = managed ? 'Delete client and resources' : 'Delete client';
+  }, expanded.has(resourcePanelID));
+  resources.dataset.resourceId = client.id;
+  card.append(
+    head, el('p', client.scope + ' · ' + (client.descendants ? 'Includes descendants' : 'Exact hostname'), 'client-info'), tags,
+    secretControls('API key', endpoint + '/key'), resources,
+    detailPanel(activityPanelID, 'Recent activity', body => showActivity(endpoint, body), expanded.has(activityPanelID))
+  );
+  return card;
+}
+
+async function showResources(id, body) {
+  const endpoint = '/clients/' + id;
+  const { resources } = await api(endpoint + '/resources');
+  const ordered = ['DNS', 'Workers', 'Tunnels', 'Email Routing'];
+  body.replaceChildren();
+  for (const service of ordered) {
+    const items = resources.filter(resource => services[resource.kind] === service);
+    if (!items.length) continue;
+    const group = el('div', null, 'resource-group');
+    group.append(el('h3', service));
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    for (const item of items) {
+      const line = el('div', null, 'resource');
+      const title = el('div', null, 'resource-name');
+      title.append(el('strong', item.name), el('small', (item.type || resourceKinds[item.kind]) + ' · ' + item.id));
+      line.append(title, badge(item.status, item.status === 'Managed' ? 'good' : item.status === 'Unmanaged' ? '' : 'attention'));
+      if (item.managed) line.append(button('Delete', () => confirmAction(
+        'Delete managed resource?', 'Delete ' + item.name + ' (' + item.id + ') from Cloudflare?' +
+          (item.kind === 'tunnel_host' || item.kind === 'tunnel_dns' ? ' Deleting a published tunnel hostname also removes its associated CNAME.' : ''),
+        'Delete resource',
+        async () => {
+          await api(endpoint + '/resource', 'DELETE', { kind: item.kind, id: item.id });
+          await showClients();
+          message('Managed resource deleted.');
+        }
+      ), 'danger quiet'));
+      group.append(line);
+    }
+    body.append(group);
+  }
+  if (!body.childElementCount) body.textContent = 'No resources found.';
+  return resources.some(item => item.managed);
+}
+
+async function showActivity(endpoint, body) {
+  const rows = await api(endpoint + '/activity');
+  body.replaceChildren();
+  for (const [timestamp, operation, resource, status] of rows) {
+    const row = el('div', null, 'event');
+    row.append(el('small', displayDate(timestamp.replace(' ', 'T') + 'Z')),
+      el('span', operation + (resource ? ' · ' + resource : '')),
+      badge(Number(status) < 400 ? 'Succeeded' : 'Failed', Number(status) < 400 ? 'good' : 'attention'),
+      el('small', 'HTTP ' + status));
+    body.append(row);
+  }
+  if (!rows.length) body.textContent = 'No recent activity.';
+}
+
+async function initialize() {
+  try { await openSession(await api('/session')); }
+  catch (error) { if (state.csrf) message(error.message, true); }
+}
+
+async function pollStatus() {
+  try { if (state.csrf && !document.hidden) await readStatus(false, true); }
+  catch (error) { if (state.csrf) message(error.message, true); }
+  finally { setTimeout(pollStatus, 6000); }
+}
+
+initialize();
+setTimeout(pollStatus, 6000);

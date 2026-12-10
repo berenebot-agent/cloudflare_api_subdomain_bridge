@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -23,7 +24,8 @@ type Server struct {
 	cfg    Config
 	cf     *Cloudflare
 	store  *Store
-	mu     sync.Mutex
+	mu     sync.RWMutex
+	admin  adminState
 	rateMu sync.Mutex
 	rates  map[string][]time.Time
 }
@@ -47,7 +49,7 @@ func failure(w http.ResponseWriter, e error) {
 		send(w, a.Status, map[string]any{"error": a.Message})
 		return
 	}
-	log.Printf("operation failed: %v", e)
+	log.Printf("operation failed (%T)", e)
 	send(w, 502, map[string]any{"error": "upstream or storage operation failed; see server logs"})
 }
 func decode(r *http.Request, v any) error {
@@ -55,7 +57,7 @@ func decode(r *http.Request, v any) error {
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
-		return bad(400, "invalid JSON body: "+err.Error())
+		return bad(400, "invalid JSON body")
 	}
 	var extra any
 	if d.Decode(&extra) != io.EOF {
@@ -85,7 +87,7 @@ func (s *Server) authenticate(r *http.Request) (Client, error) {
 			match++
 		}
 	}
-	if match != 1 {
+	if match != 1 || c.Disabled {
 		return Client{}, bad(401, "invalid API key")
 	}
 	return c, nil
@@ -113,36 +115,40 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		failure(w, bad(404, "not found"))
 		return
 	}
+	if r.Method == "GET" {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+	} else {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	c, e := s.authenticate(r)
 	if e != nil {
-		// Throttle audit writes for unauthenticated attempts per source IP so
-		// a key-guessing flood cannot churn the ledger database.
-		if s.rateAllow("unauth:" + remoteIP(r)) {
-			s.auditDenied("", r, 401)
-		}
 		failure(w, e)
 		return
 	}
-	if !s.rateAllow(c.Name) {
-		s.auditDenied(c.Name, r, 429)
+	if !s.rateAllow(c.ID) {
 		failure(w, bad(429, "rate limit exceeded"))
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
 	if len(parts) > 5 {
-		s.auditDenied(c.Name, r, 404)
+		s.auditDenied(c.ID, 404)
 		failure(w, bad(404, "not found"))
 		return
 	}
-	permission := parts[0]
-	if permission != "me" && !hasPermission(c, permission) {
-		s.auditDenied(c.Name, r, 403)
+	permission := strings.TrimPrefix(requestGroup(r.URL.Path), "/api/v1/")
+	if permission != "me" && !hasPermission(c, parts[0]) {
+		s.auditDenied(c.ID, 403)
 		failure(w, bad(403, "capability not granted"))
 		return
 	}
+	if s.cf == nil || s.cfg.ZoneID == "" || s.admin.legacy {
+		failure(w, bad(503, "Cloudflare is not configured"))
+		return
+	}
 	if r.Method != "GET" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
+		defer s.invalidateInventory()
 	}
 	status := 200
 	var result any
@@ -175,18 +181,17 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	} else {
 		send(w, status, result)
 	}
-	if ae := s.store.Audit(c.Name, r.Method, r.URL.Path, status); ae != nil {
+	if ae := s.store.Audit(c.ID, requestMethod(r.Method)+" "+permission, s.activityResource(result), status); ae != nil {
 		log.Printf("audit write failed: %v", ae)
 	}
 }
 
-// auditDenied records an early rejection (bad key, rate limit, missing
-// capability) so authentication and authorization failures leave a trail.
-func (s *Server) auditDenied(client string, r *http.Request, status int) {
+// auditDenied records authorization failures attributable to a client.
+func (s *Server) auditDenied(client string, status int) {
 	if s.store == nil {
 		return
 	}
-	if ae := s.store.Audit(client, r.Method, r.URL.Path, status); ae != nil {
+	if ae := s.store.Audit(client, "Request denied", "", status); ae != nil {
 		log.Printf("audit write failed: %v", ae)
 	}
 }
@@ -216,9 +221,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		if host == "127.0.0.1" || host == "::1" {
 			return
 		}
-		// EscapedPath keeps percent-encoded control characters out of the log
-		// line (no log injection via a crafted request path).
-		log.Printf("%s %s %s -> %d %s", host, r.Method, r.URL.EscapedPath(), rec.status, time.Since(start).Round(time.Millisecond))
+		log.Printf("%s %s %s -> %d %s", host, requestMethod(r.Method), requestGroup(r.URL.Path), rec.status, time.Since(start).Round(time.Millisecond))
 	})
 }
 func (s *Server) rateAllow(name string) bool {
@@ -266,11 +269,11 @@ func (s *Server) workerRoutesInScope(r *http.Request, c Client, script string) e
 		return e
 	}
 	for _, v := range existing {
-		var x struct {
-			Pattern string `json:"pattern"`
-			Script  string `json:"script"`
+		x, err := parsed[cloudResource](v)
+		if err != nil || x.Pattern == "" {
+			return bad(502, "Cloudflare returned an invalid Worker route")
 		}
-		if json.Unmarshal(v, &x) == nil && x.Script == script {
+		if x.Script == script {
 			if e := s.scope(hostFromPattern(x.Pattern), c); e != nil {
 				return bad(409, "Worker is routed to a hostname outside your current scope; reconcile before changing it")
 			}
@@ -291,7 +294,7 @@ func (s *Server) owned(c Client, kind, id string) (Resource, error) {
 	if err := validateID(id); err != nil {
 		return Resource{}, err
 	}
-	item, ok, e := s.store.Get(c.Name, kind, id)
+	item, ok, e := s.store.Get(c.ID, kind, id)
 	if e != nil {
 		return Resource{}, e
 	}
@@ -299,39 +302,6 @@ func (s *Server) owned(c Client, kind, id string) (Resource, error) {
 		return Resource{}, bad(404, "resource not owned by client")
 	}
 	return item, nil
-}
-
-// advisoryScopeCheck logs (but does not block) when stored resources carry
-// hostnames outside the owning client's current scope, which usually means a
-// client scope changed without a matching migration.
-func (s *Server) advisoryScopeCheck() {
-	rows, e := s.store.ListAll()
-	if e != nil {
-		log.Printf("scope advisory check skipped: %v", e)
-		return
-	}
-	byName := map[string]Client{}
-	for _, c := range s.cfg.Clients {
-		byName[c.Name] = c
-	}
-	for _, row := range rows {
-		c, ok := byName[row.Owner]
-		if !ok {
-			log.Printf("WARNING: stored %s %q is owned by unknown client %q (client removed?)", row.Kind, row.Name, row.Owner)
-			continue
-		}
-		if row.Kind == "tunnel_dns" || row.Kind == "tunnel_host" || row.Kind == "worker_route" || row.Kind == "email_rule" {
-			host := hostFromPattern(row.Name)
-			if row.Kind == "email_rule" {
-				if at := strings.LastIndex(row.Name, "@"); at >= 0 {
-					host = row.Name[at+1:]
-				}
-			}
-			if validHost(host) && !inside(host, c) {
-				log.Printf("WARNING: stored %s %q for client %q is outside its current scope %q; reconcile or clear BRIDGE_DATA_DIR", row.Kind, row.Name, row.Owner, c.Scope)
-			}
-		}
-	}
 }
 
 func randomID() string {
@@ -383,18 +353,55 @@ func main() {
 	if e = os.MkdirAll(c.DataDir, 0700); e != nil {
 		log.Fatal(e)
 	}
+	if e = os.Chmod(c.DataDir, 0700); e != nil {
+		log.Fatal(e)
+	}
 	dbPath := filepath.Join(c.DataDir, "bridge.db")
 	store, e := OpenStore(dbPath)
 	if e != nil {
 		log.Fatal(e)
 	}
 	defer store.Close()
-	if e = store.BindInstance(c.ZoneID, c.AccountID); e != nil {
-		log.Fatalf("refusing to start: %v", e)
+	s := &Server{cfg: c, store: store}
+	if e = s.loadAdmin(&Cloudflare{
+		Base: "https://api.cloudflare.com/client/v4",
+		Client: &http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
+	}); e != nil {
+		log.Fatal(e)
 	}
-	s := &Server{cfg: c, cf: &Cloudflare{Base: "https://api.cloudflare.com/client/v4", Token: c.Token, Client: &http.Client{Timeout: 25 * time.Second}}, store: store}
-	srv := &http.Server{Addr: c.Listen, Handler: s.logRequests(http.HandlerFunc(s.route)), ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 50 * time.Second, IdleTimeout: 60 * time.Second}
-	s.advisoryScopeCheck()
-	log.Printf("listening on %s (%d clients; zone %s)", c.Listen, len(c.Clients), c.ZoneName)
-	log.Fatal(srv.ListenAndServe())
+	if s.admin.legacy {
+		log.Print(legacyLedgerMessage)
+	}
+	start := func(addr string, handler http.Handler) {
+		srv := &http.Server{Addr: addr, Handler: s.logRequests(handler), ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 4 * time.Minute, IdleTimeout: 60 * time.Second}
+		log.Printf("listening on %s", addr)
+		log.Fatal(srv.ListenAndServe())
+	}
+	go s.runMaintenance(context.Background())
+	if c.AdminListen != "" {
+		go start(c.AdminListen, http.HandlerFunc(s.adminRoute))
+	}
+	start(c.Listen, http.HandlerFunc(s.mainRoute))
+}
+
+func requestMethod(method string) string {
+	switch method {
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
+func requestGroup(path string) string {
+	if strings.HasPrefix(path, "/api/v1/") {
+		group, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/"), "/")
+		switch group {
+		case "me", "dns", "email", "workers", "tunnels":
+			return "/api/v1/" + group
+		}
+	}
+	return "/"
 }

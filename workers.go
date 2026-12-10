@@ -49,7 +49,10 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 	if len(p) == 1 {
 		switch r.Method {
 		case "GET":
-			items, e := s.store.List(c.Name, "worker")
+			items, e := s.store.List(c.ID, "worker")
+			for i := range items {
+				items[i].Owner, items[i].Details = c.Name, ""
+			}
 			return 200, items, e
 		case "POST":
 			var input struct {
@@ -94,12 +97,13 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 			}
 			// Only the Worker created by the successful reservation is eligible
 			// for rollback; if upload fails, remove that newly created Worker.
-			if _, e := s.cf.uploadWorker(r.Context(), path, input.Script); e != nil {
+			upload, e := s.cf.uploadWorker(r.Context(), path, input.Script)
+			if e != nil {
 				cleanupCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 				_, cleanup := s.cf.json(cleanupCtx, "DELETE", path, nil)
 				cancel()
 				if cleanup != nil {
-					log.Printf("reserved worker %s upload failed (%v), rollback failed (%v)", cfName, e, cleanup)
+					log.Print("reserved worker upload failed, rollback failed")
 					return 0, nil, bad(502, "Worker reserved but upload and cleanup failed; inspect Cloudflare immediately (Worker "+cfName+")")
 				}
 				return 0, nil, bad(502, "Worker upload failed and newly reserved Worker was rolled back")
@@ -111,12 +115,12 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 				}
 				return 0, nil, bad(502, "Worker upload rolled back because disabling public workers.dev URLs failed")
 			}
-			if e := s.store.Put(Resource{Owner: c.Name, Kind: "worker", ID: input.Label, Name: cfName}); e != nil {
+			if e := s.store.Put(Resource{Owner: c.ID, Kind: "worker", ID: input.Label, Name: cfName, Details: workerDetails(reserved.ID, upload)}); e != nil {
 				cleanupCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 				_, cleanup := s.cf.json(cleanupCtx, "DELETE", path, nil)
 				cancel()
 				if cleanup != nil {
-					log.Printf("worker %s created but ownership persist failed (%v) and rollback failed (%v)", input.Label, e, cleanup)
+					log.Print("worker created but ownership persist failed and rollback failed")
 					return 0, nil, bad(502, "Worker uploaded but ownership could not be recorded and cleanup failed; inspect Cloudflare immediately (Worker "+input.Label+")")
 				}
 				return 0, nil, bad(502, "Worker upload rolled back because ownership could not be recorded")
@@ -127,7 +131,10 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 	}
 	if len(p) >= 2 && p[1] == "routes" {
 		if len(p) == 2 && r.Method == "GET" {
-			items, e := s.store.List(c.Name, "worker_route")
+			items, e := s.store.List(c.ID, "worker_route")
+			for i := range items {
+				items[i].Owner = c.Name
+			}
 			return 200, items, e
 		}
 		if len(p) == 3 && r.Method == "DELETE" {
@@ -137,10 +144,10 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 			}
 			raw, e := s.cf.json(r.Context(), "GET", routes+"/"+enc(item.ID), nil)
 			if e != nil {
-				if isUpstream404(e) {
+				if s.deletionMissing(r, "worker_route", item.ID, e) {
 					// Already deleted in Cloudflare; clean the ledger row so the
 					// client is not stranded by a permanent 502.
-					if de := s.store.Delete(c.Name, "worker_route", item.ID); de != nil {
+					if de := s.store.Delete(c.ID, "worker_route", item.ID); de != nil {
 						return 0, nil, de
 					}
 					return 200, map[string]any{"deleted": true}, nil
@@ -160,7 +167,7 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 			if _, e = s.cf.json(r.Context(), "DELETE", routes+"/"+enc(item.ID), nil); e != nil {
 				return 0, nil, e
 			}
-			if e = s.store.Delete(c.Name, "worker_route", item.ID); e != nil {
+			if e = s.store.Delete(c.ID, "worker_route", item.ID); e != nil {
 				return 0, nil, e
 			}
 			return 200, map[string]any{"deleted": true}, nil
@@ -176,7 +183,7 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 	}
 	wpath := base + "/" + enc(worker.ID)
 	if len(p) == 2 && r.Method == "DELETE" {
-		mail, err := s.store.List(c.Name, "email_rule")
+		mail, err := s.store.List(c.ID, "email_rule")
 		if err != nil {
 			return 0, nil, err
 		}
@@ -185,7 +192,7 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 				return 0, nil, bad(409, "delete Email Routing rules referencing this Worker first")
 			}
 		}
-		items, e := s.store.List(c.Name, "worker_route")
+		items, e := s.store.List(c.ID, "worker_route")
 		if e != nil {
 			return 0, nil, e
 		}
@@ -199,21 +206,31 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 			return 0, nil, e
 		}
 		for _, v := range existing {
-			var route struct {
-				Script string `json:"script"`
+			route, err := parsed[cloudResource](v)
+			if err != nil || route.Pattern == "" {
+				return 0, nil, bad(502, "Cloudflare returned an invalid Worker route")
 			}
-			_ = json.Unmarshal(v, &route)
 			if route.Script == worker.ID {
 				return 0, nil, bad(409, "Worker has unmanaged routes; refusing deletion")
 			}
 		}
-		if e = s.workerRoutesInScope(r, c, worker.ID); e != nil {
-			return 0, nil, e
+		meta := workerMetadata(worker)
+		if meta.ID != "" {
+			missing, err := s.verifyWorker(r, worker, true)
+			if err != nil {
+				return 0, nil, err
+			}
+			wpath = s.account("/workers/workers/" + enc(meta.ID))
+			if missing {
+				wpath = ""
+			}
 		}
-		if _, e = s.cf.json(r.Context(), "DELETE", wpath, nil); e != nil && !isUpstream404(e) {
-			return 0, nil, e
+		if wpath != "" {
+			if _, e = s.cf.json(r.Context(), "DELETE", wpath, nil); e != nil && !s.deletionMissing(r, "worker", worker.ID, e) {
+				return 0, nil, e
+			}
 		}
-		if e = s.store.Delete(c.Name, "worker", worker.ID); e != nil {
+		if e = s.store.Delete(c.ID, "worker", worker.ID); e != nil {
 			return 0, nil, e
 		}
 		return 200, map[string]any{"deleted": true}, nil
@@ -231,8 +248,18 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 		if e = s.workerRoutesInScope(r, c, worker.ID); e != nil {
 			return 0, nil, e
 		}
-		if _, e := s.cf.uploadWorker(r.Context(), wpath, input.Script); e != nil {
+		if _, e := s.verifyWorker(r, worker, false); e != nil {
 			return 0, nil, e
+		}
+		upload, e := s.cf.uploadWorker(r.Context(), wpath, input.Script)
+		if e != nil {
+			return 0, nil, e
+		}
+		if meta := workerMetadata(worker); meta.ID != "" {
+			worker.Details = workerDetails(meta.ID, upload)
+			if e := s.store.Put(worker); e != nil {
+				return 0, nil, bad(502, "Worker updated but ownership metadata could not be saved")
+			}
 		}
 		if _, e := s.cf.json(r.Context(), "POST", wpath+"/subdomain", map[string]any{"enabled": false, "previews_enabled": false}); e != nil {
 			return 0, nil, bad(502, "Worker updated but disabling public workers.dev URLs failed")
@@ -247,6 +274,9 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 			return 0, nil, e
 		}
 		if e = s.scope(input.Hostname, c); e != nil {
+			return 0, nil, e
+		}
+		if _, e := s.verifyWorker(r, worker, false); e != nil {
 			return 0, nil, e
 		}
 		pattern := input.Hostname + "/*"
@@ -271,14 +301,14 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 		if e != nil {
 			return 0, nil, e
 		}
-		if e = s.store.Put(Resource{Owner: c.Name, Kind: "worker_route", ID: id, Name: pattern, Details: worker.ID}); e != nil {
+		if e = s.store.Put(Resource{Owner: c.ID, Kind: "worker_route", ID: id, Name: pattern, Details: worker.ID}); e != nil {
 			// Roll back the live route so an ownership-persist failure does not
 			// orphan a route the bridge can never reconcile.
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			_, cleanup := s.cf.json(cleanupCtx, "DELETE", routes+"/"+enc(id), nil)
 			cancel()
 			if cleanup != nil {
-				log.Printf("worker route %s created but ownership persist failed (%v) and rollback failed (%v)", pattern, e, cleanup)
+				log.Print("worker route created but ownership persist failed and rollback failed")
 				return 0, nil, bad(502, "Worker route created but ownership could not be recorded and cleanup failed; inspect Cloudflare immediately (route "+id+")")
 			}
 			return 0, nil, bad(502, "Worker route creation rolled back because ownership could not be recorded")
@@ -286,4 +316,93 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 		return 201, map[string]any{"id": id, "pattern": pattern, "script": worker.ID}, nil
 	}
 	return 0, nil, bad(405, "method not allowed")
+}
+
+type workerIdentity struct {
+	ID   string
+	ETag string
+}
+
+func workerMetadata(row Resource) workerIdentity {
+	meta, _ := parsed[workerIdentity](json.RawMessage(row.Details))
+	return meta
+}
+
+func workerDetails(id string, upload json.RawMessage) string {
+	result, _ := parsed[cloudResource](upload)
+	data, _ := json.Marshal(workerIdentity{ID: id, ETag: result.ETag})
+	return string(data)
+}
+
+func (s *Server) verifyWorker(r *http.Request, worker Resource, deleting bool) (bool, error) {
+	meta := workerMetadata(worker)
+	if meta.ID == "" {
+		return false, nil
+	}
+	raw, err := s.cf.json(r.Context(), "GET", s.account("/workers/workers/"+enc(worker.ID)), nil)
+	if err != nil {
+		if deleting && s.deletionMissing(r, "worker", worker.ID, err) {
+			// Confirm absence against the account's script list as well.
+			rows, e := s.cf.all(r.Context(), s.account("/workers/scripts"))
+			if e != nil {
+				return false, e
+			}
+			for _, row := range rows {
+				item, e := parsed[cloudResource](row)
+				if e != nil || item.ID == "" || item.ID == worker.ID || item.Tag == meta.ID {
+					return false, bad(409, "could not confirm Worker absence")
+				}
+			}
+			return true, nil
+		}
+		return false, err
+	}
+	var live struct {
+		ID, Name   string
+		References map[string][]json.RawMessage
+	}
+	if json.Unmarshal(raw, &live) != nil || live.ID != meta.ID || live.Name != worker.ID {
+		return false, bad(409, "Worker identity changed outside the bridge")
+	}
+	if deleting && meta.ETag != "" {
+		rows, err := s.cf.all(r.Context(), s.account("/workers/scripts"))
+		if err != nil {
+			return false, err
+		}
+		found := false
+		for _, row := range rows {
+			item, err := parsed[cloudResource](row)
+			if err == nil && item.ID == worker.ID && item.Tag == meta.ID && item.ETag == meta.ETag {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, bad(409, "Worker code changed outside the bridge; review it in Cloudflare")
+		}
+	}
+	if deleting {
+		if live.References == nil {
+			return false, bad(409, "could not verify Worker dependencies")
+		}
+		for _, references := range live.References {
+			if len(references) > 0 {
+				return false, bad(409, "Worker has live dependencies; review them in Cloudflare")
+			}
+		}
+		rules, err := s.cf.allWithPageSize(r.Context(), s.zone("/email/routing/rules"), 50)
+		if err != nil {
+			return false, err
+		}
+		for _, rule := range rules {
+			matches, err := emailReferencesWorker(rule, worker.ID)
+			if err != nil {
+				return false, err
+			}
+			if matches {
+				return false, bad(409, "Worker has live Email Routing rules; review them in Cloudflare")
+			}
+		}
+	}
+	return false, nil
 }

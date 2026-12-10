@@ -20,6 +20,7 @@ COMMON_ERRORS = {
     '405': 'Method not allowed',
     '409': 'Resource conflict or configuration drift',
     '429': 'Rate limit exceeded',
+    '503': 'Cloudflare is not configured',
     '502': 'Upstream or storage operation failed',
 }
 
@@ -65,7 +66,7 @@ def schema_for(field):
 
 def op(path, method, summary, tag, codes, create=False, body=None, required=None,
        example=None, desc=None):
-    statuses = {'200', *codes}
+    statuses = {'200', '503', *codes}
     if create:
         statuses.add('201')
     responses = {code: {'description': COMMON_ERRORS[code]} for code in sorted(statuses)}
@@ -138,7 +139,7 @@ spec = {
     'info': {
         'title': 'Cloudflare Subdomain Bridge',
         'version': '0.1.0-alpha',
-        'description': 'Self-hosted, API-only Cloudflare subdomain permissions bridge. Credentials and scopes are env-only. Do not expose unauthenticated over public HTTP. See README for limits.',
+        'description': 'Self-hosted Cloudflare subdomain permissions bridge. Administrators configure Cloudflare and issue scoped client keys in the web interface. This document describes the client API. Use HTTPS termination for access outside a trusted network.',
     },
     'servers': [{'url': '/'}],
     'tags': [{'name': x} for x in ['System', 'DNS', 'Tunnels', 'Workers', 'Email']],

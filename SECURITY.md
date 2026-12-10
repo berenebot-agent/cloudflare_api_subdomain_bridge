@@ -26,13 +26,11 @@ later) receives security fixes; older tags will not be back-patched. Pin a
 `BRIDGE_IMAGE_TAG` in production so upgrades are deliberate, and back up
 `./data` and `.env` before upgrading.
 
-## Scope and posture (what the bridge does and does not promise)
+## Security boundary
 
-Read `README.md` "Things to know before production" for the full list. In
-short:
+See the operator guidance in `README.md`.
 
-- Client keys and scopes are env-only; one upstream Cloudflare token, one
-  account and zone per instance. Anyone with host/env access is fully trusted.
+- Client keys and the upstream Cloudflare token are plaintext in owner-only SQLite files. The administrator password is supplied through the environment. Protect backups and restrict administrator access.
 - Subdomain scoping is an API permission boundary, **not** network or
   runtime isolation: Worker code runs with Cloudflare's privileges (no
   bindings are attached by the bridge), and tunnel origins are whatever the
@@ -47,7 +45,6 @@ short:
 ## Operator checks before reporting
 
 - `GET /api/v1/me` shows the scope/permissions the bridge sees for a key.
-- Server logs record method/path/status per request (no keys or tokens) and
-  the audit table in `data/bridge.db` records client/route/status.
+- Server logs record the request method, API group and status. SQLite activity records client operations and outcomes.
 - A `409` usually means live Cloudflare state drifted from the ledger — that
   is the bridge failing closed, not necessarily a vulnerability.

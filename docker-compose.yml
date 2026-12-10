@@ -1,14 +1,21 @@
 services:
   cloudflare-bridge:
     image: ghcr.io/dellarb/cloudflare_api_subdomain_bridge:${BRIDGE_IMAGE_TAG:-latest}
+    build: .
     container_name: ${BRIDGE_CONTAINER_NAME:-cloudflare-bridge}
     restart: unless-stopped
-    env_file:
-      - .env
+    environment:
+      BRIDGE_ADMIN_USERNAME: ${BRIDGE_ADMIN_USERNAME:?set BRIDGE_ADMIN_USERNAME}
+      BRIDGE_ADMIN_PASSWORD: ${BRIDGE_ADMIN_PASSWORD:?set BRIDGE_ADMIN_PASSWORD}
+      BRIDGE_LISTEN_ADDR: ${BRIDGE_LISTEN_ADDR:-0.0.0.0}
+      BRIDGE_PORT: ${BRIDGE_PORT:-8080}
+      BRIDGE_ADMIN_PORT: ${BRIDGE_ADMIN_PORT:-}
+      BRIDGE_DATA_DIR: ${BRIDGE_DATA_DIR:-/data}
+      BRIDGE_RATE_PER_MIN: ${BRIDGE_RATE_PER_MIN:-120}
     ports:
       - "${BRIDGE_HOST_BIND:-127.0.0.1}:${BRIDGE_PORT:-8080}:${BRIDGE_PORT:-8080}"
     volumes:
-      - ./data:/data
+      - ./data:${BRIDGE_DATA_DIR:-/data}
     read_only: true
     tmpfs:
       - /tmp

@@ -18,21 +18,15 @@ usual suspects), and only then tag a release.
    under test need (see the per-module table in the top-level README).
    Email Routing must be enabled on the zone (with MX) for the email phase,
    and any forward destination must already be verified in Cloudflare.
-3. The bridge running with **three** test clients in `.env` (in addition to
-   any real clients — scopes must not overlap):
+3. Start the bridge, sign in at `/admin`, and connect the disposable zone in **Settings**. Create these three clients in **Clients** and copy their generated keys:
 
-   ```dotenv
-   # A: everything, descendants allowed
-   BRIDGE_CLIENT_LIVEA='{"key":"<32+ random chars>","scope":"alpha.<ZONE>","descendants":true,"permissions":["dns","workers","tunnels","email"]}'
-   # B: everything, disjoint scope (the "other tenant" attacker)
-   BRIDGE_CLIENT_LIVEB='{"key":"<32+ random chars>","scope":"beta.<ZONE>","descendants":true,"permissions":["dns","workers","tunnels","email"]}'
-   # C: restricted — dns only, exact host only
-   BRIDGE_CLIENT_LIVEC='{"key":"<32+ random chars>","scope":"gamma.<ZONE>","descendants":false,"permissions":["dns"]}'
-   ```
+   | Client | Scope | Descendants | Permissions |
+   | --- | --- | --- | --- |
+   | A | `alpha.<ZONE>` | Yes | DNS, Workers, Tunnels, Email Routing |
+   | B | `beta.<ZONE>` | Yes | DNS, Workers, Tunnels, Email Routing |
+   | C | `gamma.<ZONE>` | No | DNS |
 
-   Recreate the container after changing `.env`. The scope hosts
-   (`alpha.<ZONE>` etc.) should have no pre-existing DNS records if you want
-   the Worker-route HTTP check.
+   Use scopes without pre-existing DNS records for the optional Worker route HTTP check.
 
 ## Run
 
@@ -92,11 +86,18 @@ lists it and a tunnel token still resolves before deleting it.
 ## Interpreting failures
 
 - Many `502`s on one module: the upstream token is probably missing a
-  permission for that module (see README matrix) — the bridge logs the
-  Cloudflare error code server-side. Note the failure, fix the token, re-run.
+  permission for that module (see README matrix) — test the saved connection in Settings and check the service permissions in Cloudflare. Note the failure, fix the token, re-run.
 - `409` on scan/delete: live state drifted from the ledger. If the script
   created it, clean the named resource in Cloudflare manually and use a
   fresh run; do not "fix" the bridge test by loosening drift checks.
 - Worker create 409s: a same-named Worker or leftover route from an earlier
   aborted run exists in the account/zone. Find it in the dashboard
   (Workers & Pages / Workers routes) and remove it.
+
+## Administration acceptance
+
+On the same disposable zone, verify discovery and manual IDs, replace the token with an equally scoped token, and confirm existing client keys and resources remain usable. Exercise enable/disable, a permission change, and key rotation against `/api/v1/me` and the relevant service endpoint.
+
+Create one DNS record directly in Cloudflare and one via a client. Refresh and confirm they appear as unmanaged and managed respectively. Change the managed record externally, refresh, verify deletion is blocked, restore the original value, and confirm individual deletion. Re-create managed resources, delete one directly in Cloudflare, refresh, and verify the stale ownership activity. Use **Delete client and resources** for the remaining test resources and check that the unmanaged record survives. Remove the directly created test record in Cloudflare.
+
+Repeat with a dependent Worker route, Email Routing rule, and tunnel hostname. Test cleanup while the token lacks write access, restore the token, and retry against the disabled client. Restart the container and restore a protected backup in an isolated instance to verify persistence. Run a separate operator UAT and security review before requesting approval to release.

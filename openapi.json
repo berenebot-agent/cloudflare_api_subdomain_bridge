@@ -3,7 +3,7 @@
   "info": {
     "title": "Cloudflare Subdomain Bridge",
     "version": "0.1.0-alpha",
-    "description": "Self-hosted, API-only Cloudflare subdomain permissions bridge. Credentials and scopes are env-only. Do not expose unauthenticated over public HTTP. See README for limits."
+    "description": "Self-hosted Cloudflare subdomain permissions bridge. Administrators configure Cloudflare and issue scoped client keys in the web interface. This document describes the client API. Use HTTPS termination for access outside a trusted network."
   },
   "servers": [
     {
@@ -46,6 +46,9 @@
         "responses": {
           "200": {
             "description": "Operation successful"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         }
       }
@@ -68,6 +71,9 @@
           },
           "429": {
             "description": "Rate limit exceeded"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "security": [
@@ -101,6 +107,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "security": [
@@ -141,6 +150,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "requestBody": {
@@ -235,6 +247,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "parameters": [
@@ -286,6 +301,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "requestBody": {
@@ -383,6 +401,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "parameters": [
@@ -427,6 +448,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "security": [
@@ -464,6 +488,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "requestBody": {
@@ -524,6 +551,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "parameters": [
@@ -575,6 +605,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "parameters": [
@@ -628,6 +661,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "parameters": [
@@ -678,6 +714,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "parameters": [
@@ -732,6 +771,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "requestBody": {
@@ -811,6 +853,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "parameters": [
@@ -864,6 +909,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "security": [
@@ -901,6 +949,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "requestBody": {
@@ -971,6 +1022,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "requestBody": {
@@ -1041,6 +1095,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "parameters": [
@@ -1097,6 +1154,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "requestBody": {
@@ -1162,6 +1222,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "security": [
@@ -1204,6 +1267,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "parameters": [
@@ -1251,6 +1317,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "security": [
@@ -1291,6 +1360,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "requestBody": {
@@ -1369,6 +1441,9 @@
           },
           "502": {
             "description": "Upstream or storage operation failed"
+          },
+          "503": {
+            "description": "Cloudflare is not configured"
           }
         },
         "parameters": [

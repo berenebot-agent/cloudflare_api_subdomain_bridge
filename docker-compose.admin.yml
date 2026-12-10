@@ -1,0 +1,4 @@
+services:
+  cloudflare-bridge:
+    ports:
+      - "${BRIDGE_ADMIN_HOST_BIND:-127.0.0.1}:${BRIDGE_ADMIN_PORT:?set BRIDGE_ADMIN_PORT}:${BRIDGE_ADMIN_PORT:?set BRIDGE_ADMIN_PORT}"

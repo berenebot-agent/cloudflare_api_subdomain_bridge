@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -73,19 +75,9 @@ func (s *Server) scopeDNS(name string, c Client) error {
 // moved into another client's scope must not make the tunnel's DNS record
 // editable through the DNS API. Storage errors fail closed.
 func (s *Server) tunnelManaged(id, name string) (bool, error) {
-	rows, e := s.store.ListAll()
-	if e != nil {
-		return false, e
-	}
-	for _, row := range rows {
-		if row.Kind == "tunnel_dns" && ((id != "" && row.ID == id) || (name != "" && row.Name == name)) {
-			return true, nil
-		}
-		if row.Kind == "tunnel_host" && name != "" && row.Name == name {
-			return true, nil
-		}
-	}
-	return false, nil
+	rows, err := s.store.read(`SELECT 1 FROM resources WHERE
+		(kind='tunnel_dns' AND (id=? OR name=?)) OR (kind='tunnel_host' AND name=?) LIMIT 1`, id, name, name)
+	return len(rows) != 0, err
 }
 func dnsInputValid(d DNSRecord, c Client) error {
 	if err := (&Server{}).scopeDNS(d.Name, c); err != nil {
@@ -156,9 +148,17 @@ func (s *Server) dns(r *http.Request, c Client, p []string) (int, any, error) {
 				return 0, nil, e
 			}
 			out := []DNSRecord{}
+			tracked, e := s.store.read("SELECT id,owner FROM resources WHERE kind='dns'")
+			if e != nil {
+				return 0, nil, e
+			}
+			owners := map[string]string{}
+			for _, row := range tracked {
+				owners[row[0]] = row[1]
+			}
 			for _, v := range items {
 				var d DNSRecord
-				if json.Unmarshal(v, &d) == nil && validDNSName(d.Name) && inside(d.Name, c) {
+				if json.Unmarshal(v, &d) == nil && validDNSName(d.Name) && inside(d.Name, c) && (owners[d.ID] == "" || owners[d.ID] == c.ID) {
 					out = append(out, d)
 				}
 			}
@@ -205,6 +205,30 @@ func (s *Server) dns(r *http.Request, c Client, p []string) (int, any, error) {
 				}
 				return 0, nil, e
 			}
+			id, e := cfID(raw)
+			if e != nil || validateID(id) != nil {
+				return 0, nil, bad(502, "Cloudflare created a DNS record but did not return a usable identifier")
+			}
+			for _, old := range records {
+				if old.ID == id {
+					return 0, nil, bad(409, "Cloudflare returned an existing DNS record identifier")
+				}
+			}
+			if e = s.store.InsertResource(dnsOwnership(c, id, raw, d)); e != nil {
+				// The create response proves provenance. Never roll back an ID
+				// already tracked under any owner or kind.
+				rows, readErr := s.store.ListAll()
+				if readErr == nil {
+					found := false
+					for _, row := range rows {
+						found = found || row.ID == id
+					}
+					if !found {
+						_, _ = s.cf.json(r.Context(), "DELETE", base+"/"+enc(id), nil)
+					}
+				}
+				return 0, nil, bad(502, "could not record DNS ownership; inspect Cloudflare before retrying")
+			}
 			return 201, json.RawMessage(raw), nil
 		}
 		return 0, nil, bad(405, "method not allowed")
@@ -227,6 +251,13 @@ func (s *Server) dns(r *http.Request, c Client, p []string) (int, any, error) {
 	var current DNSRecord
 	if e = json.Unmarshal(raw, &current); e != nil {
 		return 0, nil, e
+	}
+	owner, e := s.dnsOwner(p[1])
+	if e != nil {
+		return 0, nil, e
+	}
+	if owner != "" && owner != c.ID {
+		return 0, nil, bad(403, "DNS record belongs to another client")
 	}
 	if e = s.scopeDNS(current.Name, c); e != nil {
 		return 0, nil, e
@@ -268,13 +299,86 @@ func (s *Server) dns(r *http.Request, c Client, p []string) (int, any, error) {
 		if e != nil {
 			return 0, nil, e
 		}
+		if owner != "" {
+			if e = s.store.Put(dnsOwnership(c, p[1], raw, patch)); e != nil {
+				return 0, nil, bad(502, "DNS changed but ownership metadata could not be updated")
+			}
+		}
 		return 200, json.RawMessage(raw), nil
 	case "DELETE":
 		_, e = s.cf.json(r.Context(), "DELETE", recPath, nil)
 		if e != nil {
 			return 0, nil, e
 		}
+		if owner != "" {
+			if e = s.store.Delete(owner, "dns", p[1]); e != nil {
+				return 0, nil, e
+			}
+		}
 		return 200, map[string]any{"deleted": true, "id": p[1]}, nil
 	}
 	return 0, nil, bad(405, "method not allowed")
+}
+
+func dnsFingerprint(d DNSRecord) string {
+	if d.TTL == 0 {
+		d.TTL = 1
+	}
+	if d.Type == "CNAME" || d.Type == "MX" {
+		d.Content = strings.TrimSuffix(strings.ToLower(d.Content), ".")
+	}
+	if d.Type == "A" || d.Type == "AAAA" {
+		if ip := net.ParseIP(d.Content); ip != nil {
+			d.Content = ip.String()
+		}
+	}
+	d.ID = ""
+	raw, _ := json.Marshal(d)
+	digest := sha256.Sum256(raw)
+	return d.Type + ":" + hex.EncodeToString(digest[:])
+}
+
+func dnsOwnership(c Client, id string, raw json.RawMessage, input DNSRecord) Resource {
+	var returned DNSRecord
+	if json.Unmarshal(raw, &returned) == nil && returned.ID == id && returned.Name == input.Name && returned.Type == input.Type && returned.Content != "" {
+		input = returned
+	}
+	return Resource{Owner: c.ID, Kind: "dns", ID: id, Name: input.Name, Details: dnsFingerprint(input)}
+}
+
+func (s *Server) dnsOwner(id string) (string, error) {
+	rows, err := s.store.read("SELECT owner FROM resources WHERE kind='dns' AND id=?", id)
+	if err != nil || len(rows) == 0 {
+		return "", err
+	}
+	return rows[0][0], nil
+}
+
+func (s *Server) deleteOwnedDNS(r *http.Request, c Client, item Resource) error {
+	if err := validateID(item.ID); err != nil {
+		return err
+	}
+	path := s.zone("/dns_records/" + enc(item.ID))
+	raw, err := s.cf.json(r.Context(), "GET", path, nil)
+	if err != nil {
+		if !s.deletionMissing(r, "dns", item.ID, err) {
+			return err
+		}
+		return s.store.Delete(c.ID, item.Kind, item.ID)
+	}
+	d, err := parsed[DNSRecord](raw)
+	if err != nil || d.ID != item.ID || d.Name != item.Name || s.scopeDNS(d.Name, c) != nil || !dnsMatches(item, d) {
+		return bad(409, "DNS record changed outside the bridge; review it in Cloudflare")
+	}
+	if _, err := s.cf.json(r.Context(), "DELETE", path, nil); err != nil && !s.deletionMissing(r, "dns", item.ID, err) {
+		return err
+	}
+	return s.store.Delete(c.ID, item.Kind, item.ID)
+}
+
+func dnsMatches(item Resource, d DNSRecord) bool {
+	if item.Kind == "tunnel_dns" {
+		return item.Details != "" && d.Type == "CNAME" && d.Content == item.Details+".cfargotunnel.com" && d.Proxied && d.TTL == 1
+	}
+	return dnsFingerprint(d) == item.Details
 }

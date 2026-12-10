@@ -1,105 +1,78 @@
 #!/usr/bin/env bash
-# Clean-install smoke test: builds the image, runs it with the hardened
-# flags from docker-compose.yml and a throwaway named volume as /data, and
-# verifies health, auth, docs, scope denial, persistence across restart, and
-# the zone/account binding refusal. A named volume stands in for the Compose
-# ./data bind mount because rootless Docker cannot chown a bind mount to
-# uid 10001 from inside a container (on a normal host, follow the README:
-# `mkdir -p data && sudo chown 10001:10001 data`). The DNS-create check
-# expects a 502 because the upstream token is fake.
+# Disposable clean-install and listener-isolation checks. No live Cloudflare.
 set -eu
-
 cd "$(dirname "$0")/../.."
-PORT="${SMOKE_PORT:-18099}"
 NAME="bridge-smoke-$$"
 IMG="bridge-smoke:test"
-TMP="$(mktemp -d)"
 VOL="bridge-smoke-data-$$"
+TMP=$(mktemp -d)
+PASSWORD="smoke-local-password-$$"
 
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
-  docker volume rm -f "$VOL" >/dev/null 2>&1 || true
+  docker volume rm "$VOL" >/dev/null 2>&1 || true
   rm -rf "$TMP"
 }
 trap cleanup EXIT
 
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
-
-echo "==> building image"
-docker build -t "$IMG" . >/dev/null 2>"$TMP/build.log" || { cat "$TMP/build.log" >&2; fail "docker build failed"; }
+docker build -t "$IMG" .
 docker volume create "$VOL" >/dev/null
-docker run --rm -v "$VOL:/data" --user 0:0 --entrypoint sh "$IMG" -c 'chown 10001:10001 /data' >/dev/null
 
-KEY_A='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-KEY_B='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-
-echo "==> starting container"
-docker run -d --name "$NAME" \
-  -p "127.0.0.1:$PORT:8080" \
-  -v "$VOL:/data" \
-  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
-  -e CF_API_TOKEN='smoke-test-token-0123456789abcdef' \
-  -e CF_ACCOUNT_ID='smokeaccount' \
-  -e CF_ZONE_ID='smokezone' \
-  -e CF_ZONE_NAME='example.com' \
-  -e "BRIDGE_CLIENT_HERMES={\"key\":\"$KEY_A\",\"scope\":\"hermes.example.com\",\"descendants\":true,\"permissions\":[\"dns\",\"workers\",\"tunnels\",\"email\"]}" \
-  -e "BRIDGE_CLIENT_MAIL={\"key\":\"$KEY_B\",\"scope\":\"mail.example.com\",\"descendants\":false,\"permissions\":[\"dns\"]}" \
-  "$IMG" >/dev/null
-
-wait_health() {
+start() {
+  mode=$1
+  admin_flags=()
+  if [ "$mode" = dedicated ]; then
+    admin_flags=(-e BRIDGE_ADMIN_PORT=8081 -p 127.0.0.1::8081)
+  fi
+  docker run -d --name "$NAME" -p 127.0.0.1::8080 -v "$VOL:/data" \
+    --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+    -e BRIDGE_ADMIN_USERNAME=admin -e "BRIDGE_ADMIN_PASSWORD=$PASSWORD" \
+    "${admin_flags[@]}" "$IMG" >/dev/null
+  API="http://$(docker port "$NAME" 8080/tcp)"
+  ADMIN=$API
+  if [ "$mode" = dedicated ]; then ADMIN="http://$(docker port "$NAME" 8081/tcp)"; fi
   for _ in $(seq 1 40); do
-    if curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then return 0; fi
+    if curl -fsS "$API/healthz" >/dev/null 2>&1; then return 0; fi
     sleep 0.5
   done
-  docker logs "$NAME" >&2 || true
-  fail "healthz did not come up"
+  docker logs "$NAME" >&2
+  fail "health check failed"
 }
-wait_health
-echo "==> healthz ok"
 
-code=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/v1/me")
-[ "$code" = "401" ] || fail "unauthenticated /me returned $code, want 401"
+status() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
 
-me=$(curl -fsS -H "Authorization: Bearer $KEY_A" "http://127.0.0.1:$PORT/api/v1/me")
-echo "$me" | grep -q 'hermes.example.com' || fail "/me did not return client scope: $me"
+login() {
+  curl -fsS -c "$TMP/cookies" -H "X-Bridge-Admin: login" -H "Content-Type: application/json" \
+    -d "{\"username\":\"admin\",\"password\":\"$PASSWORD\"}" "$ADMIN/admin/api/login" |
+    python3 -c 'import json, sys; x=json.load(sys.stdin); assert not x["configured"]; print(x["csrf"])'
+}
 
-docker exec "$NAME" /usr/local/bin/bridge --healthcheck || fail "--healthcheck subcommand failed"
+start shared
+curl -fsS "$ADMIN/admin" | grep -q 'Administrator sign in'
+curl -fsS "$API/openapi.json" >"$TMP/openapi"
+grep -q '/api/v1/dns' "$TMP/openapi"
+curl -fsS "$API/docs" | grep -qi 'cloudflare'
+docker exec "$NAME" /usr/local/bin/bridge --healthcheck
+[ "$(status "$ADMIN/admin/api/settings/token")" = 401 ] || fail "anonymous secret endpoint"
+CSRF=$(login)
+[ "$(status -b "$TMP/cookies" "$API/api/v1/me")" = 401 ] || fail "admin session accepted by API"
+[ "$(status -b "$TMP/cookies" -X POST "$ADMIN/admin/api/logout")" = 403 ] || fail "logout accepted without CSRF"
+curl -fsS -b "$TMP/cookies" -H "X-Bridge-Admin: $CSRF" -X POST "$ADMIN/admin/api/logout" >/dev/null
+[ "$(status -b "$TMP/cookies" "$ADMIN/admin/api/session")" = 401 ] || fail "session survived logout"
+CSRF=$(login)
+curl -fsS -b "$TMP/cookies" -H "X-Bridge-Admin: $CSRF" -H "Content-Type: application/json" \
+  -X PUT -d '{"interval":0,"retention":7}' "$ADMIN/admin/api/settings/preferences" >/dev/null
+[ "$(docker exec "$NAME" stat -c %a /data)" = 700 ] || fail "data directory permissions"
+[ "$(docker exec "$NAME" stat -c %a /data/bridge.db)" = 600 ] || fail "database permissions"
 
-curl -fsS "http://127.0.0.1:$PORT/openapi.json" | grep -q '/api/v1/dns' || fail "openapi.json missing dns paths"
-curl -fsS "http://127.0.0.1:$PORT/docs" | grep -qi 'cloudflare' || fail "/docs did not serve"
-
-code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/api/v1/dns" \
-  -H "Authorization: Bearer $KEY_A" -H 'Content-Type: application/json' \
-  -d '{"name":"app.mail.example.com","type":"A","content":"192.0.2.1"}')
-[ "$code" = "403" ] || fail "out-of-scope DNS create returned $code, want 403"
-
-code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/api/v1/dns" \
-  -H "Authorization: Bearer $KEY_A" -H 'Content-Type: application/json' \
-  -d '{"name":"app.hermes.example.com","type":"A","content":"192.0.2.1"}')
-[ "$code" = "502" ] || fail "in-scope DNS create with fake token returned $code, want 502 from upstream"
-
-docker exec "$NAME" test -f /data/bridge.db || fail "bridge.db was not created in the data dir"
-mode=$(docker exec "$NAME" stat -c '%a' /data/bridge.db)
-[ "$mode" = "600" ] || fail "bridge.db mode is $mode, want 600"
-
-echo "==> restarting container (persistence)"
-docker restart "$NAME" >/dev/null
-wait_health
-curl -fsS -H "Authorization: Bearer $KEY_B" "http://127.0.0.1:$PORT/api/v1/me" | grep -q 'mail.example.com' \
-  || fail "/me failed after restart"
-
-echo "==> instance binding refusal"
 docker rm -f "$NAME" >/dev/null
-if timeout 20 docker run --rm \
-  -v "$VOL:/data" \
-  -e CF_API_TOKEN='smoke-test-token-0123456789abcdef' \
-  -e CF_ACCOUNT_ID='otheraccount' \
-  -e CF_ZONE_ID='otherzone' \
-  -e CF_ZONE_NAME='example.com' \
-  -e "BRIDGE_CLIENT_HERMES={\"key\":\"$KEY_A\",\"scope\":\"hermes.example.com\",\"descendants\":true,\"permissions\":[\"dns\"]}" \
-  "$IMG" >"$TMP/bind.out" 2>&1; then
-  fail "container started against a database bound to a different zone/account"
-fi
-grep -q 'bound to zone' "$TMP/bind.out" || fail "binding refusal message missing: $(cat "$TMP/bind.out")"
-
+start dedicated
+[ "$(status "$API/admin")" = 404 ] || fail "admin UI exposed on main port"
+[ "$(status "$API/admin/api/settings")" = 404 ] || fail "admin API exposed on main port"
+[ "$(status "$ADMIN/api/v1/me")" = 404 ] || fail "client API exposed on admin port"
+[ "$(status -b "$TMP/cookies" "$ADMIN/admin/api/session")" = 401 ] || fail "session survived restart"
+CSRF=$(login)
+curl -fsS -b "$TMP/cookies" "$ADMIN/admin/api/settings" | python3 -c \
+  'import json, sys; x=json.load(sys.stdin); assert x["settings"]["interval"] == 0; assert x["settings"]["retention"] == 7'
 echo "SMOKE PASS"

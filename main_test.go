@@ -12,8 +12,8 @@ import (
 )
 
 var clients = []Client{
-	{Name: "hermes", Key: strings.Repeat("a", 32), Scope: "hermes.example.com", Descendants: true, Permissions: []string{"dns", "workers", "tunnels", "email"}},
-	{Name: "mail", Key: strings.Repeat("b", 32), Scope: "mail.example.com", Descendants: true, Permissions: []string{"dns", "workers", "tunnels", "email"}},
+	{ID: "hermes", Name: "hermes", Key: strings.Repeat("a", 32), Scope: "hermes.example.com", Descendants: true, Permissions: []string{"dns", "workers", "tunnels", "email"}},
+	{ID: "mail", Name: "mail", Key: strings.Repeat("b", 32), Scope: "mail.example.com", Descendants: true, Permissions: []string{"dns", "workers", "tunnels", "email"}},
 }
 
 func newServer(t *testing.T, upstream http.HandlerFunc) (*Server, *httptest.Server) {
@@ -42,47 +42,10 @@ func cfok(w http.ResponseWriter, result any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"success": true, "result": result})
 }
-func TestConfigValidAndOverlaps(t *testing.T) {
-	env := []string{"CF_ACCOUNT_ID=a", "CF_ZONE_ID=z", "CF_ZONE_NAME=example.com", "CF_API_TOKEN=some-token", "BRIDGE_CLIENT_A=" + `{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"a.example.com","descendants":true,"permissions":["dns"]}`}
-	c, e := LoadConfigFrom(env)
-	if e != nil || len(c.Clients) != 1 {
-		t.Fatalf("valid config: %v", e)
-	}
-	fail := func(add string) {
-		t.Helper()
-		_, e := LoadConfigFrom(append(append([]string{}, env...), add))
-		if e == nil {
-			t.Fatalf("overlap or key reuse accepted: %s", add)
-		}
-	}
-	fail("BRIDGE_CLIENT_B=" + `{"key":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","scope":"child.a.example.com","descendants":false,"permissions":["dns"]}`)
-	fail("BRIDGE_CLIENT_B=" + `{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"b.example.com","descendants":false,"permissions":["dns"]}`)
-	fail("BRIDGE_CLIENT_B=" + `{"key":"REPLACE_WITH_A_LONG_RANDOM_CLIENT_KEY","scope":"b.example.com","descendants":false,"permissions":["dns"]}`)
-	for _, host := range []string{"evil.example.com.hermes.example.org", "*.hermes.example.com", "evil..hermes.example.com", "hermes.example.com.", "hermes.example.com:443"} {
-		if validHost(host) && inside(host, clients[0]) {
-			t.Errorf("accepted %q", host)
-		}
-	}
-	if inside("not-hermes.example.com", clients[0]) {
-		t.Fatal("substring bypass")
-	}
-}
-func TestDuplicateClientNamesRejected(t *testing.T) {
-	base := []string{"CF_ACCOUNT_ID=a", "CF_ZONE_ID=z", "CF_ZONE_NAME=example.com", "CF_API_TOKEN=some-token",
-		"BRIDGE_CLIENT_A=" + `{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"a.example.com","descendants":true,"permissions":["dns"]}`}
-	if _, e := LoadConfigFrom(base); e != nil {
-		t.Fatalf("single client rejected: %v", e)
-	}
-	clash := append(append([]string{}, base...), "BRIDGE_CLIENT_a="+`{"key":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","scope":"b.example.com","descendants":true,"permissions":["dns"]}`)
-	if _, e := LoadConfigFrom(clash); e == nil {
-		t.Fatal("case-colliding client names accepted")
-	}
-}
-
 func TestAuthMinimumKeyLength(t *testing.T) {
 	short := strings.Repeat("c", 24)
 	s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) { cfok(w, []any{}) })
-	s.cfg.Clients = []Client{{Name: "shortkey", Key: short, Scope: "short.example.com", Descendants: true, Permissions: []string{"dns"}}}
+	s.cfg.Clients = []Client{{ID: "shortkey", Name: "shortkey", Key: short, Scope: "short.example.com", Descendants: true, Permissions: []string{"dns"}}}
 	if w := req(s, "GET", "/api/v1/me", short, ""); w.Code != 200 {
 		t.Fatalf("24-byte key rejected: %d %s", w.Code, w.Body.String())
 	}
@@ -128,8 +91,12 @@ func TestTunnelHostnameDeleteResumes(t *testing.T) {
 			cfok(w, map[string]any{"config": map[string]any{"ingress": []any{map[string]any{"service": "http_status:404"}}, "warp-routing": map[string]any{"enabled": false}}})
 			return
 		case "/zones/zone/dns_records/d1":
+			if r.Method == "GET" && !dnsPresent {
+				cf404(w)
+				return
+			}
 			if r.Method == "GET" && dnsPresent {
-				cfok(w, map[string]any{"id": "d1", "name": "app.hermes.example.com", "type": "CNAME", "content": "t1.cfargotunnel.com"})
+				cfok(w, map[string]any{"id": "d1", "name": "app.hermes.example.com", "type": "CNAME", "content": "t1.cfargotunnel.com", "proxied": true, "ttl": 1})
 				return
 			}
 		}
@@ -211,32 +178,6 @@ func TestStoreGetFailsClosedOnError(t *testing.T) {
 	}
 	if _, _, e = s.Get("a", "k", "x"); e == nil {
 		t.Fatal("Get hid a storage error as not-found")
-	}
-}
-
-func TestInstanceBinding(t *testing.T) {
-	dir := t.TempDir()
-	s, e := OpenStore(filepath.Join(dir, "db.sqlite"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = s.BindInstance("zone1", "acct1"); e != nil {
-		t.Fatal(e)
-	}
-	if e = s.BindInstance("zone1", "acct1"); e != nil {
-		t.Fatalf("idempotent rebind rejected: %v", e)
-	}
-	if e = s.BindInstance("zone2", "acct2"); e == nil {
-		t.Fatal("database accepted a different zone/account")
-	}
-	s.Close()
-	s, e = OpenStore(filepath.Join(dir, "db.sqlite"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer s.Close()
-	if e = s.BindInstance("zone2", "acct2"); e == nil {
-		t.Fatal("rebinding after reopen accepted a different instance")
 	}
 }
 
@@ -954,13 +895,13 @@ func TestTunnelDisabledWarpRoutingDoesNotBlock(t *testing.T) {
 			cfok(w, "secret-connector-token")
 		case r.URL.Path == "/zones/zone/dns_records/d1":
 			// Check the live CNAME when removing the published hostname.
-			cfok(w, map[string]any{"id": "d1", "name": "app.hermes.example.com", "type": "CNAME", "content": "t1.cfargotunnel.com"})
+			cfok(w, map[string]any{"id": "d1", "name": "app.hermes.example.com", "type": "CNAME", "content": "t1.cfargotunnel.com", "proxied": true, "ttl": 1})
 		case strings.Contains(r.URL.Path, "/dns_records"):
 			if r.Method == "GET" {
 				cfok(w, []any{})
 				return
 			}
-			cfok(w, map[string]any{"id": "d1", "name": "app.hermes.example.com", "type": "CNAME", "content": "t1.cfargotunnel.com"})
+			cfok(w, map[string]any{"id": "d1", "name": "app.hermes.example.com", "type": "CNAME", "content": "t1.cfargotunnel.com", "proxied": true, "ttl": 1})
 		default:
 			cfok(w, map[string]any{"id": "t1"})
 		}
@@ -1134,17 +1075,6 @@ func FuzzValidHostScopeBoundary(f *testing.F) {
 			}
 		}
 	})
-}
-
-func TestConfigRejectsTrailingClientJSON(t *testing.T) {
-	base := []string{"CF_ACCOUNT_ID=a", "CF_ZONE_ID=z", "CF_ZONE_NAME=example.com", "CF_API_TOKEN=some-token"}
-	good := `{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"a.example.com","descendants":true,"permissions":["dns"]}`
-	for _, suffix := range []string{"garbage", `{"extra":1}`} {
-		env := append(append([]string{}, base...), "BRIDGE_CLIENT_A="+good+suffix)
-		if _, e := LoadConfigFrom(env); e == nil {
-			t.Fatalf("trailing client JSON %q accepted", suffix)
-		}
-	}
 }
 
 func TestDNSListExcludesMalformedNames(t *testing.T) {

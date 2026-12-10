@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cloudflare Subdomain Bridge</title>
+  <link rel="stylesheet" href="/admin/admin.css">
+  <script defer src="/admin/admin.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell mast-inner">
+      <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span>Cloudflare Subdomain Bridge</span></div>
+      <div class="header-actions" id="header-actions" hidden>
+        <span id="connection-status" class="status"></span>
+        <button type="button" class="quiet" id="logout">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="notice" role="status" hidden></div>
+    <section class="login card" id="login" hidden>
+      <h1>Administrator sign in</h1>
+      <form id="login-form">
+        <label>Username <input name="username" autocomplete="username" required></label>
+        <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+        <button class="primary">Sign in</button>
+      </form>
+    </section>
+
+    <nav aria-label="Administration" id="navigation" hidden>
+      <a href="/admin/clients">Clients</a><a href="/admin/settings">Settings</a>
+    </nav>
+
+    <section id="clients" hidden>
+      <div class="page-head">
+        <div><h1>Clients</h1><p id="zone-summary"></p></div>
+        <div class="actions">
+          <a href="/docs" id="api-docs" target="_blank" rel="noopener">API documentation</a>
+          <button type="button" class="quiet" id="copy-docs">Copy URL</button>
+          <button type="button" class="primary" id="add-client">Add client</button>
+        </div>
+      </div>
+      <div id="client-list"></div>
+    </section>
+
+    <section id="settings" hidden>
+      <div class="page-head"><div><h1>Settings</h1><p>Cloudflare connection, resource refresh and activity retention.</p></div></div>
+      <div class="settings-grid">
+        <article class="card connection">
+          <h2>Cloudflare connection</h2>
+          <div id="saved-token"></div>
+          <form id="connection-form">
+            <label>API token <input type="password" name="token" autocomplete="off" spellcheck="false" maxlength="512"></label>
+            <div class="actions">
+              <button type="button" id="discover">Discover accounts and zones</button>
+            </div>
+            <div class="field-grid" id="discovery" hidden>
+              <label>Account <select id="accounts"></select></label>
+              <label>Zone <select id="zones"></select></label>
+            </div>
+            <div class="field-grid identity">
+              <label>Account ID <input name="account" autocomplete="off" spellcheck="false" required></label>
+              <label>Zone ID <input name="zone" autocomplete="off" spellcheck="false" required></label>
+              <label>Zone name <input name="domain" placeholder="example.com" autocomplete="off" spellcheck="false" required></label>
+            </div>
+            <p id="connection-note" class="hint">You can enter the account and zone details manually.</p>
+            <div id="connection-feedback" role="status" class="hint"></div>
+            <div class="actions">
+              <button class="primary">Save connection</button>
+              <button type="button" id="test-connection">Test saved connection</button>
+            </div>
+          </form>
+        </article>
+
+        <article class="card">
+          <h2>Resource refresh</h2>
+          <form id="refresh-form">
+            <label>Interval in minutes <input name="interval" type="number" min="0" max="10080" required></label>
+            <p class="hint">Set to 0 to refresh manually.</p>
+            <div id="refresh-status" role="status"></div>
+            <div class="actions">
+              <button>Save interval</button>
+              <button type="button" id="refresh-now">Refresh now</button>
+            </div>
+          </form>
+        </article>
+
+        <article class="card">
+          <h2>Client activity</h2>
+          <form id="retention-form">
+            <label>Keep activity for
+              <select name="retention">
+                <option value="1">1 day</option><option value="7">7 days</option>
+                <option value="30">30 days</option><option value="90">90 days</option>
+                <option value="365">365 days</option><option value="0">Unlimited</option>
+              </select>
+            </label>
+            <dl id="activity-stats"></dl>
+            <div class="actions">
+              <button>Save retention</button>
+              <button type="button" class="danger" id="clear-activity">Clear activity history</button>
+            </div>
+          </form>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="editor" aria-labelledby="editor-title">
+    <h2 id="editor-title"></h2>
+    <form id="client-form">
+      <label>Client name <input name="name" maxlength="100" required></label>
+      <label>Assigned subdomain <input name="scope" autocomplete="off" spellcheck="false" required></label>
+      <label class="check"><input type="checkbox" name="descendants"> Include descendant subdomains</label>
+      <fieldset>
+        <legend>Permissions</legend>
+        <label class="check"><input type="checkbox" name="permissions" value="dns"> DNS</label>
+        <label class="check"><input type="checkbox" name="permissions" value="workers"> Workers</label>
+        <label class="check"><input type="checkbox" name="permissions" value="tunnels"> Tunnels</label>
+        <label class="check"><input type="checkbox" name="permissions" value="email"> Email Routing</label>
+      </fieldset>
+      <label>API key <input type="password" name="key" autocomplete="off" maxlength="512"></label>
+      <p class="hint" id="editor-hint"></p>
+      <p role="alert" id="editor-error" class="error"></p>
+      <div class="actions">
+        <button class="primary">Save client</button>
+        <button type="button" data-close>Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirmation" aria-labelledby="confirm-title">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <ul id="confirm-list" hidden></ul>
+    <p role="alert" id="confirm-error" class="error"></p>
+    <div class="actions">
+      <button type="button" class="danger" id="confirm-action"></button>
+      <button type="button" data-close autofocus>Cancel</button>
+    </div>
+  </dialog>
+</body>
+</html>
