@@ -44,6 +44,14 @@ type upstreamError struct {
 
 func (e upstreamError) Error() string { return e.Msg }
 
+// isUpstream404 reports whether an upstream call answered an explicit 404.
+// Delete handlers use it to treat "already deleted in Cloudflare" as success
+// and clean up the ledger row instead of stranding it behind a permanent 502.
+func isUpstream404(e error) bool {
+	var ue upstreamError
+	return errors.As(e, &ue) && ue.Status == 404
+}
+
 // upstreamConflict reports whether an upstream rejection is an explicit
 // duplicate/conflict rather than a generic fault. Cloudflare signals this with
 // HTTP 409 or its "record already exists" codes; only those become a client

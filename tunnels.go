@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 )
 
 type TunnelHost struct {
@@ -16,7 +20,16 @@ type TunnelHost struct {
 
 func validService(v string) bool {
 	u, e := url.Parse(v)
-	return e == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil && u.Fragment == "" && u.RawQuery == "" && u.Path == "" && !strings.ContainsAny(v, "\r\n\\")
+	if e != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || u.Path != "" || strings.ContainsAny(v, "\r\n\\") {
+		return false
+	}
+	if p := u.Port(); p != "" {
+		n, e := strconv.Atoi(p)
+		if e != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	return true
 }
 func (s *Server) tunnelHosts(c Client, id string) ([]TunnelHost, error) {
 	resources, e := s.store.List(c.Name, "tunnel_host")
@@ -198,11 +211,25 @@ func (s *Server) tunnels(r *http.Request, c Client, p []string) (int, any, error
 				return 0, nil, e
 			}
 			path := base + "/" + enc(id) + "/configurations"
+			deleteTunnel := func() error {
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+				defer cancel()
+				_, cleanup := s.cf.json(cleanupCtx, "DELETE", base+"/"+enc(id), nil)
+				return cleanup
+			}
 			if _, e = s.cf.json(r.Context(), "PUT", path, ingress(nil)); e != nil {
-				return 0, nil, fmt.Errorf("tunnel created (%s) but configuration failed: %w", id, e)
+				if cleanup := deleteTunnel(); cleanup != nil {
+					log.Printf("tunnel %s created but configuration failed (%v) and rollback failed (%v)", id, e, cleanup)
+					return 0, nil, fmt.Errorf("tunnel created (%s) but configuration failed: %w", id, e)
+				}
+				return 0, nil, bad(502, "Tunnel creation rolled back because initial configuration failed")
 			}
 			if e = s.store.Put(Resource{Owner: c.Name, Kind: "tunnel", ID: id, Name: input.Name}); e != nil {
-				return 0, nil, e
+				if cleanup := deleteTunnel(); cleanup != nil {
+					log.Printf("tunnel %s created but ownership persist failed (%v) and rollback failed (%v)", id, e, cleanup)
+					return 0, nil, bad(502, "Tunnel created but ownership could not be recorded and cleanup failed; inspect Cloudflare immediately (tunnel "+id+")")
+				}
+				return 0, nil, bad(502, "Tunnel creation rolled back because ownership could not be recorded")
 			}
 			return 201, map[string]any{"id": id, "name": input.Name}, nil
 		}
@@ -233,9 +260,15 @@ func (s *Server) tunnels(r *http.Request, c Client, p []string) (int, any, error
 				return 0, nil, bad(409, "delete published hostnames before deleting tunnel")
 			}
 			if e = s.tunnelLiveEmpty(r, t.ID); e != nil {
-				return 0, nil, e
+				if !isUpstream404(e) {
+					return 0, nil, e
+				}
+				if de := s.store.Delete(c.Name, "tunnel", t.ID); de != nil {
+					return 0, nil, de
+				}
+				return 200, map[string]any{"deleted": true}, nil
 			}
-			if _, e = s.cf.json(r.Context(), "DELETE", tpath, nil); e != nil {
+			if _, e = s.cf.json(r.Context(), "DELETE", tpath, nil); e != nil && !isUpstream404(e) {
 				return 0, nil, e
 			}
 			if e = s.store.Delete(c.Name, "tunnel", t.ID); e != nil {
@@ -326,7 +359,21 @@ func (s *Server) tunnels(r *http.Request, c Client, p []string) (int, any, error
 				Resource{Owner: c.Name, Kind: "tunnel_host", ID: t.ID + "|" + h.Hostname, Name: h.Hostname, Details: string(details)},
 				Resource{Owner: c.Name, Kind: "tunnel_dns", ID: h.DNSID, Name: h.Hostname},
 			); e != nil {
-				return 0, nil, bad(502, "hostname published in Cloudflare but ownership could not be recorded; reconcile DNS record "+h.DNSID)
+				// Best-effort rollback: restore the previous ingress and delete
+				// the DNS record just created, so the publish does not strand a
+				// live hostname the bridge cannot reconcile.
+				rolledBack := true
+				if _, e2 := s.cf.json(r.Context(), "PUT", tpath+"/configurations", ingress(hosts)); e2 != nil {
+					rolledBack = false
+				}
+				if _, e2 := s.cf.json(r.Context(), "DELETE", s.zone("/dns_records/"+enc(h.DNSID)), nil); e2 != nil && !isUpstream404(e2) {
+					rolledBack = false
+				}
+				if !rolledBack {
+					log.Printf("tunnel hostname %s published but ownership persist failed (%v); rollback incomplete", h.Hostname, e)
+					return 0, nil, bad(502, "hostname published in Cloudflare but ownership could not be recorded or rolled back; reconcile tunnel "+t.ID+" DNS record "+h.DNSID)
+				}
+				return 0, nil, bad(502, "hostname publish rolled back because ownership could not be recorded")
 			}
 			return 201, h, nil
 		}
@@ -367,12 +414,16 @@ func (s *Server) tunnels(r *http.Request, c Client, p []string) (int, any, error
 		}
 		// Verify the DNS record while it exists; a 404 means a prior attempt
 		// already removed it, which is success for this idempotent delete.
-		dnsRaw, e := s.cf.json(r.Context(), "GET", s.zone("/dns_records/"+enc(found.DNSID)), nil)
-		if e == nil {
-			var dns DNSRecord
-			_ = json.Unmarshal(dnsRaw, &dns)
-			if dns.Name != "" && (dns.Name != hostname || dns.Type != "CNAME" || dns.Content != t.ID+".cfargotunnel.com") {
-				return 0, nil, bad(409, "tunnel DNS drift detected")
+		// Legacy rows without a stored DNS ID skip the DNS steps entirely
+		// rather than calling the collection endpoint.
+		if found.DNSID != "" {
+			dnsRaw, e := s.cf.json(r.Context(), "GET", s.zone("/dns_records/"+enc(found.DNSID)), nil)
+			if e == nil {
+				var dns DNSRecord
+				_ = json.Unmarshal(dnsRaw, &dns)
+				if dns.Name != "" && (dns.Name != hostname || dns.Type != "CNAME" || dns.Content != t.ID+".cfargotunnel.com") {
+					return 0, nil, bad(409, "tunnel DNS drift detected")
+				}
 			}
 		}
 		if preOK {
@@ -380,8 +431,10 @@ func (s *Server) tunnels(r *http.Request, c Client, p []string) (int, any, error
 				return 0, nil, e
 			}
 		}
-		if _, e = s.cf.json(r.Context(), "DELETE", s.zone("/dns_records/"+enc(found.DNSID)), nil); e != nil {
-			return 0, nil, e
+		if found.DNSID != "" {
+			if _, e = s.cf.json(r.Context(), "DELETE", s.zone("/dns_records/"+enc(found.DNSID)), nil); e != nil && !isUpstream404(e) {
+				return 0, nil, e
+			}
 		}
 		if e = s.store.Delete(c.Name, "tunnel_host", t.ID+"|"+hostname); e != nil {
 			return 0, nil, e

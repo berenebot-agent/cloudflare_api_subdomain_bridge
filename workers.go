@@ -62,6 +62,9 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 			if !idPattern.MatchString(input.Label) || len(input.Script) == 0 || len(input.Script) > 512*1024 {
 				return 0, nil, bad(400, "label must be an identifier and script must be 1..524288 bytes")
 			}
+			if input.Label == "routes" {
+				return 0, nil, bad(400, "label 'routes' is reserved")
+			}
 			// Retain the exact human-readable name the caller picked, but NEVER
 			// let POST behave as an upsert: it could replace another client's (or
 			// an unrelated account owner's) Worker before SQLite detects it.
@@ -134,6 +137,14 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 			}
 			raw, e := s.cf.json(r.Context(), "GET", routes+"/"+enc(item.ID), nil)
 			if e != nil {
+				if isUpstream404(e) {
+					// Already deleted in Cloudflare; clean the ledger row so the
+					// client is not stranded by a permanent 502.
+					if de := s.store.Delete(c.Name, "worker_route", item.ID); de != nil {
+						return 0, nil, de
+					}
+					return 200, map[string]any{"deleted": true}, nil
+				}
 				return 0, nil, e
 			}
 			var cfroute struct {
@@ -199,7 +210,7 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 		if e = s.workerRoutesInScope(r, c, worker.ID); e != nil {
 			return 0, nil, e
 		}
-		if _, e = s.cf.json(r.Context(), "DELETE", wpath, nil); e != nil {
+		if _, e = s.cf.json(r.Context(), "DELETE", wpath, nil); e != nil && !isUpstream404(e) {
 			return 0, nil, e
 		}
 		if e = s.store.Delete(c.Name, "worker", worker.ID); e != nil {
@@ -261,7 +272,16 @@ func (s *Server) workers(r *http.Request, c Client, p []string) (int, any, error
 			return 0, nil, e
 		}
 		if e = s.store.Put(Resource{Owner: c.Name, Kind: "worker_route", ID: id, Name: pattern, Details: worker.ID}); e != nil {
-			return 0, nil, e
+			// Roll back the live route so an ownership-persist failure does not
+			// orphan a route the bridge can never reconcile.
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			_, cleanup := s.cf.json(cleanupCtx, "DELETE", routes+"/"+enc(id), nil)
+			cancel()
+			if cleanup != nil {
+				log.Printf("worker route %s created but ownership persist failed (%v) and rollback failed (%v)", pattern, e, cleanup)
+				return 0, nil, bad(502, "Worker route created but ownership could not be recorded and cleanup failed; inspect Cloudflare immediately (route "+id+")")
+			}
+			return 0, nil, bad(502, "Worker route creation rolled back because ownership could not be recorded")
 		}
 		return 201, map[string]any{"id": id, "pattern": pattern, "script": worker.ID}, nil
 	}

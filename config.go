@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"regexp"
@@ -117,6 +118,10 @@ func LoadConfigFrom(environ []string) (Config, error) {
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&cli); err != nil {
 			return c, fmt.Errorf("%s: %w", k, err)
+		}
+		var extra any
+		if err := dec.Decode(&extra); err != io.EOF {
+			return c, fmt.Errorf("%s: unexpected trailing data after client JSON", k)
 		}
 		cli.Name = name
 		if isPlaceholder(cli.Key) {

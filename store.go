@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"sync"
 	"unsafe"
 )
@@ -43,6 +44,11 @@ func OpenStore(path string) (*Store, error) {
 	if err := s.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS resources(owner TEXT NOT NULL,kind TEXT NOT NULL,id TEXT PRIMARY KEY,name TEXT NOT NULL,details TEXT NOT NULL DEFAULT ''); CREATE INDEX IF NOT EXISTS resources_owner_kind ON resources(owner,kind); CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,ts TEXT NOT NULL DEFAULT (datetime('now')),owner TEXT NOT NULL,method TEXT NOT NULL,path TEXT NOT NULL,status INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS instance(id INTEGER PRIMARY KEY CHECK(id=1),zone_id TEXT NOT NULL,account_id TEXT NOT NULL);`); err != nil {
 		s.Close()
 		return nil, err
+	}
+	// The ledger holds email addresses and ownership metadata even though it
+	// holds no secrets; keep it owner-only regardless of the process umask.
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Chmod(path+suffix, 0600)
 	}
 	return s, nil
 }

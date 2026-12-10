@@ -117,7 +117,7 @@ op('/api/v1/tunnels/{id}/hostnames', 'POST', 'Publish scoped hostname; create pr
    example={'hostname': 'app.hermes.example.com', 'service': 'http://localhost:8080'})
 op('/api/v1/tunnels/{id}/hostnames/{hostname}', 'DELETE', 'Unpublish hostname and managed DNS record', 'Tunnels', MUT_ID)
 op('/api/v1/workers', 'GET', 'List owned Workers', 'Workers', READ)
-op('/api/v1/workers', 'POST', 'Upload module Worker without external bindings; public worker subdomain disabled', 'Workers', CREATE, create=True,
+op('/api/v1/workers', 'POST', "Upload module Worker without external bindings; public worker subdomain disabled; label 'routes' is reserved", 'Workers', CREATE, create=True,
    body=['label', 'script'], required=['label', 'script'],
    example={'label': 'hello', 'script': 'export default {async fetch(){return new Response("ok")}}'})
 op('/api/v1/workers/{id}', 'PUT', 'Replace script of owned Worker', 'Workers', MUT_ID,
@@ -137,7 +137,7 @@ spec = {
     'openapi': '3.1.0',
     'info': {
         'title': 'Cloudflare Subdomain Bridge',
-        'version': '1.0.0-alpha',
+        'version': '0.1.0-alpha',
         'description': 'Self-hosted, API-only Cloudflare subdomain permissions bridge. Credentials and scopes are env-only. Do not expose unauthenticated over public HTTP. See README for limits.',
     },
     'servers': [{'url': '/'}],

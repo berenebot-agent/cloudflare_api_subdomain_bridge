@@ -115,7 +115,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	}
 	c, e := s.authenticate(r)
 	if e != nil {
-		s.auditDenied("", r, 401)
+		// Throttle audit writes for unauthenticated attempts per source IP so
+		// a key-guessing flood cannot churn the ledger database.
+		if s.rateAllow("unauth:" + remoteIP(r)) {
+			s.auditDenied("", r, 401)
+		}
 		failure(w, e)
 		return
 	}
@@ -196,19 +200,25 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.status = code
 	r.ResponseWriter.WriteHeader(code)
 }
+func remoteIP(r *http.Request) string {
+	host, _, e := net.SplitHostPort(r.RemoteAddr)
+	if e != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: 200}
 		next.ServeHTTP(rec, r)
-		host, _, e := net.SplitHostPort(r.RemoteAddr)
-		if e != nil {
-			host = r.RemoteAddr
-		}
+		host := remoteIP(r)
 		if host == "127.0.0.1" || host == "::1" {
 			return
 		}
-		log.Printf("%s %s %s -> %d %s", host, r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
+		// EscapedPath keeps percent-encoded control characters out of the log
+		// line (no log injection via a crafted request path).
+		log.Printf("%s %s %s -> %d %s", host, r.Method, r.URL.EscapedPath(), rec.status, time.Since(start).Round(time.Millisecond))
 	})
 }
 func (s *Server) rateAllow(name string) bool {
@@ -353,7 +363,11 @@ func main() {
 		if port == "" {
 			port = "8080"
 		}
-		resp, e := (&http.Client{Timeout: 3 * time.Second}).Get("http://127.0.0.1:" + port + "/healthz")
+		host := "127.0.0.1"
+		if ip := net.ParseIP(os.Getenv("BRIDGE_LISTEN_ADDR")); ip != nil && !ip.IsUnspecified() {
+			host = ip.String()
+		}
+		resp, e := (&http.Client{Timeout: 3 * time.Second}).Get("http://" + net.JoinHostPort(host, port) + "/healthz")
 		if e != nil || resp.StatusCode != 200 {
 			os.Exit(1)
 		}

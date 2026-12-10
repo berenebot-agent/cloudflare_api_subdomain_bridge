@@ -66,6 +66,27 @@ func (s *Server) scopeDNS(name string, c Client) error {
 	}
 	return nil
 }
+
+// tunnelManaged reports whether a DNS record ID or hostname belongs to a
+// tunnel published through the bridge, whoever owns it. The check is
+// deliberately owner-agnostic: after a client scope change, a hostname that
+// moved into another client's scope must not make the tunnel's DNS record
+// editable through the DNS API. Storage errors fail closed.
+func (s *Server) tunnelManaged(id, name string) (bool, error) {
+	rows, e := s.store.ListAll()
+	if e != nil {
+		return false, e
+	}
+	for _, row := range rows {
+		if row.Kind == "tunnel_dns" && ((id != "" && row.ID == id) || (name != "" && row.Name == name)) {
+			return true, nil
+		}
+		if row.Kind == "tunnel_host" && name != "" && row.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func dnsInputValid(d DNSRecord, c Client) error {
 	if err := (&Server{}).scopeDNS(d.Name, c); err != nil {
 		return err
@@ -137,7 +158,7 @@ func (s *Server) dns(r *http.Request, c Client, p []string) (int, any, error) {
 			out := []DNSRecord{}
 			for _, v := range items {
 				var d DNSRecord
-				if json.Unmarshal(v, &d) == nil && inside(d.Name, c) {
+				if json.Unmarshal(v, &d) == nil && validDNSName(d.Name) && inside(d.Name, c) {
 					out = append(out, d)
 				}
 			}
@@ -152,6 +173,13 @@ func (s *Server) dns(r *http.Request, c Client, p []string) (int, any, error) {
 			}
 			if e := dnsInputValid(d, c); e != nil {
 				return 0, nil, e
+			}
+			managed, e := s.tunnelManaged("", d.Name)
+			if e != nil {
+				return 0, nil, e
+			}
+			if managed {
+				return 0, nil, bad(409, "hostname is managed by a tunnel; use tunnel hostname operations")
 			}
 			existing, e := s.cf.all(r.Context(), base+"?name="+url.QueryEscape(d.Name))
 			if e != nil {
@@ -203,7 +231,7 @@ func (s *Server) dns(r *http.Request, c Client, p []string) (int, any, error) {
 	if e = s.scopeDNS(current.Name, c); e != nil {
 		return 0, nil, e
 	}
-	_, managed, me := s.store.Get(c.Name, "tunnel_dns", p[1])
+	managed, me := s.tunnelManaged(p[1], current.Name)
 	if me != nil {
 		return 0, nil, me
 	}
@@ -223,6 +251,15 @@ func (s *Server) dns(r *http.Request, c Client, p []string) (int, any, error) {
 		}
 		if e = dnsInputValid(patch, c); e != nil {
 			return 0, nil, e
+		}
+		if patch.Name != current.Name {
+			targetManaged, e := s.tunnelManaged("", patch.Name)
+			if e != nil {
+				return 0, nil, e
+			}
+			if targetManaged {
+				return 0, nil, bad(409, "hostname is managed by a tunnel; use tunnel hostname operations")
+			}
 		}
 		if patch.TTL == 0 {
 			patch.TTL = 1

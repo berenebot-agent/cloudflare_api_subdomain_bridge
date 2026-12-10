@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1044,5 +1045,464 @@ func TestWarpRoutingEnabledShapes(t *testing.T) {
 		if got := warpRoutingEnabled(json.RawMessage(c.raw)); got != c.want {
 			t.Errorf("warpRoutingEnabled(%s) = %v, want %v", c.raw, got, c.want)
 		}
+	}
+}
+
+func cf404(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusNotFound)
+	_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "errors": []any{map[string]any{"code": 10001, "message": "not found"}}})
+}
+
+// TestHostnameScopeBattery pins the hostname rules the permission boundary
+// relies on: lowercase ASCII/punycode only, label-aware suffix matching,
+// no zone-apex or sibling access, and exact-only clients.
+func TestHostnameScopeBattery(t *testing.T) {
+	hermes := clients[0]
+	exact := Client{Name: "exact", Scope: "hermes.example.com", Descendants: false}
+	invalid := []string{
+		"APP.hermes.example.com", "app.hermes.example.com.", "m\u00fcnchen.hermes.example.com",
+		"*.hermes.example.com", "app..hermes.example.com", "-app.hermes.example.com",
+		"app-.hermes.example.com", "app_hermes.example.com", "app.hermes.example.com:443",
+		"app/hermes.example.com", "app hermes.example.com", strings.Repeat("a", 250) + ".com",
+	}
+	for _, h := range invalid {
+		if validHost(h) {
+			t.Errorf("validHost accepted %q", h)
+		}
+	}
+	for _, h := range []string{"xn--mnchen-3ya.hermes.example.com", "a.b.example.com", "hermes.example.com"} {
+		if !validHost(h) {
+			t.Errorf("validHost rejected %q", h)
+		}
+	}
+	insideCases := []struct {
+		host string
+		want bool
+	}{
+		{"hermes.example.com", true}, {"app.hermes.example.com", true},
+		{"deep.app.hermes.example.com", true}, {"example.com", false},
+		{"not-hermes.example.com", false}, {"evilhermes.example.com", false},
+		{"hermes.example.com.evil.com", false}, {"mail.example.com", false},
+	}
+	for _, tc := range insideCases {
+		if got := inside(tc.host, hermes); got != tc.want {
+			t.Errorf("inside(%q) = %v, want %v", tc.host, got, tc.want)
+		}
+	}
+	if inside("app.hermes.example.com", exact) || !inside("hermes.example.com", exact) {
+		t.Error("exact-only client scope semantics broken")
+	}
+	// Underscore labels are legitimate DNS names but not general hostnames.
+	if e := (&Server{}).scopeDNS("_acme-challenge.hermes.example.com", hermes); e != nil {
+		t.Errorf("_acme-challenge DNS name rejected: %v", e)
+	}
+	if e := (&Server{}).scopeDNS("APP.hermes.example.com", hermes); e == nil {
+		t.Error("uppercase DNS name accepted")
+	}
+}
+
+func FuzzValidHostScopeBoundary(f *testing.F) {
+	for _, seed := range []string{
+		"app.hermes.example.com", "hermes.example.com", "*.hermes.example.com",
+		"APP.HERMES.EXAMPLE.COM", "app.hermes.example.com.", "xn--mnchen-3ya.hermes.example.com",
+		"_dmarc.hermes.example.com", "evil.example.com", "hermes.example.com.evil.com", "a..b", "",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		c := clients[0]
+		if validHost(s) && inside(s, c) {
+			if s != c.Scope && !strings.HasSuffix(s, "."+c.Scope) {
+				t.Fatalf("validHost+inside without label boundary: %q", s)
+			}
+			if strings.ContainsAny(s, "*@/:_ \t\r\n") || strings.Contains(s, "..") {
+				t.Fatalf("invalid characters in accepted host %q", s)
+			}
+			for _, label := range strings.Split(s, ".") {
+				if !labelPattern.MatchString(label) {
+					t.Fatalf("invalid label %q in accepted host %q", label, s)
+				}
+			}
+		}
+		if validDNSName(s) && inside(s, c) {
+			if s != c.Scope && !strings.HasSuffix(s, "."+c.Scope) {
+				t.Fatalf("validDNSName+inside without label boundary: %q", s)
+			}
+			if strings.ContainsAny(s, "*@/: \t\r\n") || strings.Contains(s, "..") {
+				t.Fatalf("invalid characters in accepted DNS name %q", s)
+			}
+		}
+	})
+}
+
+func TestConfigRejectsTrailingClientJSON(t *testing.T) {
+	base := []string{"CF_ACCOUNT_ID=a", "CF_ZONE_ID=z", "CF_ZONE_NAME=example.com", "CF_API_TOKEN=some-token"}
+	good := `{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"a.example.com","descendants":true,"permissions":["dns"]}`
+	for _, suffix := range []string{"garbage", `{"extra":1}`} {
+		env := append(append([]string{}, base...), "BRIDGE_CLIENT_A="+good+suffix)
+		if _, e := LoadConfigFrom(env); e == nil {
+			t.Fatalf("trailing client JSON %q accepted", suffix)
+		}
+	}
+}
+
+func TestDNSListExcludesMalformedNames(t *testing.T) {
+	cf := func(w http.ResponseWriter, r *http.Request) {
+		cfok(w, []any{
+			map[string]any{"id": "w1", "name": "*.hermes.example.com", "type": "A", "content": "198.51.100.1"},
+			map[string]any{"id": "u1", "name": "APP.hermes.example.com", "type": "A", "content": "198.51.100.2"},
+			map[string]any{"id": "a1", "name": "app.hermes.example.com", "type": "A", "content": "198.51.100.3"},
+		})
+	}
+	s, _ := newServer(t, cf)
+	w := req(s, "GET", "/api/v1/dns", clients[0].Key, "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "app.hermes.example.com") ||
+		strings.Contains(w.Body.String(), "*.hermes") || strings.Contains(w.Body.String(), "APP.hermes") {
+		t.Fatalf("malformed live DNS names leaked into list: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// A tunnel DNS record owned by one client must stay read-only through the DNS
+// API even if a scope change later puts its hostname in another client's
+// scope: tunnel-managed state is never DNS-API editable by anyone.
+func TestDNSOtherOwnersTunnelRecordBlocked(t *testing.T) {
+	mutations := 0
+	cf := func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			mutations++
+		}
+		switch r.URL.Path {
+		case "/zones/zone/dns_records/d1":
+			cfok(w, map[string]any{"id": "d1", "name": "app.hermes.example.com", "type": "A", "content": "198.51.100.1"})
+		case "/zones/zone/dns_records/d2":
+			cfok(w, map[string]any{"id": "d2", "name": "other.hermes.example.com", "type": "A", "content": "198.51.100.2"})
+		case "/zones/zone/dns_records":
+			cfok(w, []any{})
+		default:
+			cfok(w, map[string]any{"id": "x"})
+		}
+	}
+	s, _ := newServer(t, cf)
+	if e := s.store.Put(Resource{Owner: "mail", Kind: "tunnel_dns", ID: "d1", Name: "app.hermes.example.com"}); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.store.Put(Resource{Owner: "mail", Kind: "tunnel_host", ID: "t9|app.hermes.example.com", Name: "app.hermes.example.com", Details: `{"hostname":"app.hermes.example.com","service":"http://x","dns_id":"d1"}`}); e != nil {
+		t.Fatal(e)
+	}
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", "/api/v1/dns/d1", ""},
+		{"DELETE", "/api/v1/dns/d1", ""},
+		{"PATCH", "/api/v1/dns/d1", `{"name":"app.hermes.example.com","type":"A","content":"198.51.100.9"}`},
+		{"PATCH", "/api/v1/dns/d2", `{"name":"app.hermes.example.com","type":"A","content":"198.51.100.9"}`},
+		{"POST", "/api/v1/dns", `{"name":"app.hermes.example.com","type":"A","content":"198.51.100.9"}`},
+	} {
+		w := req(s, tc.method, tc.path, clients[0].Key, tc.body)
+		if w.Code != 409 {
+			t.Errorf("%s %s: got %d %s, want 409", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+	if mutations != 0 {
+		t.Fatalf("tunnel-managed DNS caused %d upstream mutations", mutations)
+	}
+}
+
+func TestWorkerLabelRoutesReserved(t *testing.T) {
+	calls := 0
+	s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) { calls++; cfok(w, []any{}) })
+	w := req(s, "POST", "/api/v1/workers", clients[0].Key, `{"label":"routes","script":"export default {}"}`)
+	if w.Code != 400 || calls != 0 {
+		t.Fatalf("reserved label routes: code=%d upstream=%d", w.Code, calls)
+	}
+}
+
+func TestWorkerRouteCreateRollsBackOnPersistFailure(t *testing.T) {
+	deleted := false
+	var s *Server
+	cf := func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/zones/zone/workers/routes":
+			cfok(w, []any{})
+		case r.Method == "POST" && r.URL.Path == "/zones/zone/workers/routes":
+			if e := s.store.exec("DROP TABLE resources"); e != nil {
+				t.Error(e)
+			}
+			cfok(w, map[string]any{"id": "route1"})
+		case r.Method == "DELETE" && r.URL.Path == "/zones/zone/workers/routes/route1":
+			deleted = true
+			cfok(w, map[string]any{"ok": true})
+		default:
+			cfok(w, map[string]any{"id": "unexpected"})
+		}
+	}
+	s, _ = newServer(t, cf)
+	if e := s.store.Put(Resource{Owner: "hermes", Kind: "worker", ID: "w1", Name: "w1"}); e != nil {
+		t.Fatal(e)
+	}
+	w := req(s, "POST", "/api/v1/workers/w1/routes", clients[0].Key, `{"hostname":"app.hermes.example.com"}`)
+	if w.Code != 502 || !deleted {
+		t.Fatalf("route persist failure: code=%d deleted=%v %s", w.Code, deleted, w.Body.String())
+	}
+}
+
+func TestEmailCreateRollsBackOnPersistFailure(t *testing.T) {
+	deleted := false
+	var s *Server
+	cf := func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/zones/zone/email/routing/rules":
+			cfok(w, []any{})
+		case r.Method == "POST" && r.URL.Path == "/zones/zone/email/routing/rules":
+			if e := s.store.exec("DROP TABLE resources"); e != nil {
+				t.Error(e)
+			}
+			cfok(w, map[string]any{"id": "rule1"})
+		case r.Method == "DELETE" && r.URL.Path == "/zones/zone/email/routing/rules/rule1":
+			deleted = true
+			cfok(w, map[string]any{"ok": true})
+		default:
+			cfok(w, map[string]any{"id": "unexpected"})
+		}
+	}
+	s, _ = newServer(t, cf)
+	w := req(s, "POST", "/api/v1/email", clients[0].Key, `{"address":"team@hermes.example.com","action":"drop"}`)
+	if w.Code != 502 || !deleted {
+		t.Fatalf("email persist failure: code=%d deleted=%v %s", w.Code, deleted, w.Body.String())
+	}
+}
+
+func TestTunnelCreateRollsBackOnFailure(t *testing.T) {
+	t.Run("config failure", func(t *testing.T) {
+		deleted := false
+		cf := func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == "POST" && r.URL.Path == "/accounts/account/cfd_tunnel":
+				cfok(w, map[string]any{"id": "t1"})
+			case strings.HasSuffix(r.URL.Path, "/configurations"):
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "errors": []any{map[string]any{"code": 1000, "message": "config failed"}}})
+			case r.Method == "DELETE" && r.URL.Path == "/accounts/account/cfd_tunnel/t1":
+				deleted = true
+				cfok(w, map[string]any{"ok": true})
+			default:
+				cfok(w, map[string]any{"id": "unexpected"})
+			}
+		}
+		s, _ := newServer(t, cf)
+		w := req(s, "POST", "/api/v1/tunnels", clients[0].Key, `{"name":"backend"}`)
+		if w.Code != 502 || !deleted {
+			t.Fatalf("config failure: code=%d deleted=%v %s", w.Code, deleted, w.Body.String())
+		}
+		items, e := s.store.List("hermes", "tunnel")
+		if e != nil || len(items) != 0 {
+			t.Fatalf("orphaned tunnel in ledger: %v %v", items, e)
+		}
+	})
+	t.Run("persist failure", func(t *testing.T) {
+		deleted := false
+		var s *Server
+		cf := func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == "POST" && r.URL.Path == "/accounts/account/cfd_tunnel":
+				cfok(w, map[string]any{"id": "t1"})
+			case strings.HasSuffix(r.URL.Path, "/configurations"):
+				if e := s.store.exec("DROP TABLE resources"); e != nil {
+					t.Error(e)
+				}
+				cfok(w, map[string]any{"ok": true})
+			case r.Method == "DELETE" && r.URL.Path == "/accounts/account/cfd_tunnel/t1":
+				deleted = true
+				cfok(w, map[string]any{"ok": true})
+			default:
+				cfok(w, map[string]any{"id": "unexpected"})
+			}
+		}
+		s, _ = newServer(t, cf)
+		w := req(s, "POST", "/api/v1/tunnels", clients[0].Key, `{"name":"backend"}`)
+		if w.Code != 502 || !deleted {
+			t.Fatalf("persist failure: code=%d deleted=%v %s", w.Code, deleted, w.Body.String())
+		}
+	})
+}
+
+func TestTunnelHostnamePublishRollsBackOnPersistFailure(t *testing.T) {
+	puts, lastIngress := 0, -1
+	dnsDeleted := false
+	var s *Server
+	cf := func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/configurations") && r.Method == "GET":
+			cfok(w, map[string]any{"config": map[string]any{"ingress": []any{map[string]any{"service": "http_status:404"}}, "warp-routing": map[string]any{"enabled": false}}})
+		case strings.HasSuffix(r.URL.Path, "/configurations") && r.Method == "PUT":
+			puts++
+			var body struct {
+				Config struct {
+					Ingress []any `json:"ingress"`
+				} `json:"config"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lastIngress = len(body.Config.Ingress)
+			if puts == 1 {
+				if e := s.store.exec("DROP TABLE resources"); e != nil {
+					t.Error(e)
+				}
+			}
+			cfok(w, map[string]any{"ok": true})
+		case r.Method == "GET" && r.URL.Path == "/zones/zone/dns_records":
+			cfok(w, []any{})
+		case r.Method == "POST" && r.URL.Path == "/zones/zone/dns_records":
+			cfok(w, map[string]any{"id": "d1"})
+		case r.Method == "DELETE" && r.URL.Path == "/zones/zone/dns_records/d1":
+			dnsDeleted = true
+			cfok(w, map[string]any{"ok": true})
+		default:
+			cfok(w, map[string]any{"id": "unexpected"})
+		}
+	}
+	s, _ = newServer(t, cf)
+	if e := s.store.Put(Resource{Owner: "hermes", Kind: "tunnel", ID: "t1", Name: "t"}); e != nil {
+		t.Fatal(e)
+	}
+	w := req(s, "POST", "/api/v1/tunnels/t1/hostnames", clients[0].Key, `{"hostname":"app.hermes.example.com","service":"http://127.0.0.1:8080"}`)
+	if w.Code != 502 || puts != 2 || lastIngress != 1 || !dnsDeleted {
+		t.Fatalf("hostname rollback: code=%d puts=%d lastIngress=%d dnsDeleted=%v %s", w.Code, puts, lastIngress, dnsDeleted, w.Body.String())
+	}
+}
+
+func TestIdempotentDeletesAfterUpstream404(t *testing.T) {
+	t.Run("worker", func(t *testing.T) {
+		cf := func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "DELETE" {
+				cf404(w)
+				return
+			}
+			cfok(w, []any{})
+		}
+		s, _ := newServer(t, cf)
+		if e := s.store.Put(Resource{Owner: "hermes", Kind: "worker", ID: "w1", Name: "w1"}); e != nil {
+			t.Fatal(e)
+		}
+		w := req(s, "DELETE", "/api/v1/workers/w1", clients[0].Key, "")
+		if w.Code != 200 {
+			t.Fatalf("worker delete after upstream 404: %d %s", w.Code, w.Body.String())
+		}
+		if _, ok, _ := s.store.Get("hermes", "worker", "w1"); ok {
+			t.Fatal("worker ledger row stranded")
+		}
+	})
+	t.Run("worker route", func(t *testing.T) {
+		s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) { cf404(w) })
+		if e := s.store.Put(Resource{Owner: "hermes", Kind: "worker_route", ID: "r1", Name: "app.hermes.example.com/*", Details: "w1"}); e != nil {
+			t.Fatal(e)
+		}
+		w := req(s, "DELETE", "/api/v1/workers/routes/r1", clients[0].Key, "")
+		if w.Code != 200 {
+			t.Fatalf("route delete after upstream 404: %d %s", w.Code, w.Body.String())
+		}
+		if _, ok, _ := s.store.Get("hermes", "worker_route", "r1"); ok {
+			t.Fatal("route ledger row stranded")
+		}
+	})
+	t.Run("email rule", func(t *testing.T) {
+		s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) { cf404(w) })
+		if e := s.store.Put(Resource{Owner: "hermes", Kind: "email_rule", ID: "rule1", Name: "team@hermes.example.com", Details: "drop:"}); e != nil {
+			t.Fatal(e)
+		}
+		w := req(s, "DELETE", "/api/v1/email/rule1", clients[0].Key, "")
+		if w.Code != 200 {
+			t.Fatalf("email delete after upstream 404: %d %s", w.Code, w.Body.String())
+		}
+		if _, ok, _ := s.store.Get("hermes", "email_rule", "rule1"); ok {
+			t.Fatal("email ledger row stranded")
+		}
+	})
+	t.Run("tunnel", func(t *testing.T) {
+		s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) { cf404(w) })
+		if e := s.store.Put(Resource{Owner: "hermes", Kind: "tunnel", ID: "t1", Name: "t"}); e != nil {
+			t.Fatal(e)
+		}
+		w := req(s, "DELETE", "/api/v1/tunnels/t1", clients[0].Key, "")
+		if w.Code != 200 {
+			t.Fatalf("tunnel delete after upstream 404: %d %s", w.Code, w.Body.String())
+		}
+		if _, ok, _ := s.store.Get("hermes", "tunnel", "t1"); ok {
+			t.Fatal("tunnel ledger row stranded")
+		}
+	})
+}
+
+func TestEmailValidationAndScopeRecheck(t *testing.T) {
+	cf := func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			cfok(w, []any{})
+			return
+		}
+		cfok(w, map[string]any{"id": "rule1"})
+	}
+	s, _ := newServer(t, cf)
+	bad := []string{
+		`{"address":"*@hermes.example.com","action":"drop"}`,
+		`{"address":"a..b@hermes.example.com","action":"drop"}`,
+		`{"address":".a@hermes.example.com","action":"drop"}`,
+		`{"address":"a.@hermes.example.com","action":"drop"}`,
+		`{"address":"team@hermes.example.com","action":"forward","destination":"bad@@example.net"}`,
+		`{"address":"team@hermes.example.com","action":"forward","destination":"x@nodot"}`,
+		`{"address":"team@hermes.example.com","action":"forward","destination":"*@example.net"}`,
+	}
+	for _, body := range bad {
+		if w := req(s, "POST", "/api/v1/email", clients[0].Key, body); w.Code != 400 {
+			t.Errorf("%s: got %d, want 400", body, w.Code)
+		}
+	}
+	w := req(s, "POST", "/api/v1/email", clients[0].Key, `{"address":"team@hermes.example.com","action":"forward","destination":"Verified@Example.net"}`)
+	if w.Code != 201 {
+		t.Fatalf("valid forward rejected: %d %s", w.Code, w.Body.String())
+	}
+	// A rule whose address fell outside the client's current scope must fail
+	// closed on list, exactly as it does on delete.
+	s2, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		cfok(w, map[string]any{"id": "rule9", "matchers": []any{map[string]any{"type": "literal", "field": "to", "value": "team@mail.example.com"}}, "actions": []any{map[string]any{"type": "drop"}}})
+	})
+	if e := s2.store.Put(Resource{Owner: "hermes", Kind: "email_rule", ID: "rule9", Name: "team@mail.example.com", Details: "drop:"}); e != nil {
+		t.Fatal(e)
+	}
+	if w := req(s2, "GET", "/api/v1/email", clients[0].Key, ""); w.Code != 409 {
+		t.Fatalf("out-of-scope email rule listed: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestValidServiceRules(t *testing.T) {
+	cases := []struct {
+		v    string
+		want bool
+	}{
+		{"http://localhost:8080", true}, {"https://127.0.0.1:8443", true},
+		{"http://localhost:99999", false}, {"http://localhost:0", false},
+		{"http://localhost:8080?", false}, {"http://localhost:8080?x=1", false},
+		{"http://user@localhost:8080", false}, {"http://localhost:8080/", false},
+		{"http://localhost:8080/path", false}, {"file:///etc/passwd", false},
+		{"unix:///var/run/docker.sock", false}, {"http://", false},
+	}
+	for _, tc := range cases {
+		if got := validService(tc.v); got != tc.want {
+			t.Errorf("validService(%q) = %v, want %v", tc.v, got, tc.want)
+		}
+	}
+}
+
+func TestStoreFilePermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	s, e := OpenStore(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	info, e := os.Stat(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("database mode = %o, want 600", info.Mode().Perm())
 	}
 }

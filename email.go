@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
+	"time"
 )
 
 type MailRule struct {
@@ -71,12 +74,22 @@ func ruleMatchesDetails(raw json.RawMessage, details string) bool {
 		return false
 	}
 }
+
+// validEmailLocalPart applies the bridge's local-part rules: no wildcards
+// (a literal `*` local part must never be confused with a catch-all), no
+// leading/trailing or consecutive dots, and no separators or whitespace.
+func validEmailLocalPart(v string) bool {
+	if len(v) < 1 || len(v) > 64 || strings.HasPrefix(v, ".") || strings.HasSuffix(v, ".") || strings.Contains(v, "..") {
+		return false
+	}
+	return !strings.ContainsAny(v, "\t\r\n <>\"\\/(),:;*@")
+}
 func (s *Server) mailAddress(address string, c Client) error {
 	if len(address) > 90 || strings.Count(address, "@") != 1 {
 		return bad(400, "invalid email address")
 	}
 	v := strings.Split(address, "@")
-	if len(v[0]) < 1 || len(v[0]) > 64 || strings.ContainsAny(v[0], "\t\r\n <>\"\\/(),:;") {
+	if !validEmailLocalPart(v[0]) {
 		return bad(400, "invalid email local part")
 	}
 	return s.scope(strings.ToLower(v[1]), c)
@@ -92,6 +105,9 @@ func (s *Server) email(r *http.Request, c Client, p []string) (int, any, error) 
 			}
 			out := []any{}
 			for _, item := range owned {
+				if e := s.mailAddress(item.Name, c); e != nil {
+					return 0, nil, bad(409, "Email rule is outside the client's current scope; reconcile before listing")
+				}
 				raw, e := s.cf.json(r.Context(), "GET", base+"/"+enc(item.ID), nil)
 				if e != nil {
 					return 0, nil, e
@@ -125,7 +141,8 @@ func (s *Server) email(r *http.Request, c Client, p []string) (int, any, error) 
 				}
 				action = map[string]any{"type": "drop"}
 			case "forward":
-				if len(in.Destination) > 254 || strings.Count(in.Destination, "@") != 1 || strings.ContainsAny(in.Destination, "\r\n ") {
+				dest := strings.Split(in.Destination, "@")
+				if len(in.Destination) > 254 || len(dest) != 2 || !validEmailLocalPart(dest[0]) || !validHost(strings.TrimSuffix(strings.ToLower(dest[1]), ".")) {
 					return 0, nil, bad(400, "invalid forwarding destination")
 				}
 				action = map[string]any{"type": "forward", "value": []string{in.Destination}}
@@ -159,7 +176,14 @@ func (s *Server) email(r *http.Request, c Client, p []string) (int, any, error) 
 				return 0, nil, e
 			}
 			if e = s.store.Put(Resource{Owner: c.Name, Kind: "email_rule", ID: id, Name: in.Address, Details: in.Action + ":" + in.Destination}); e != nil {
-				return 0, nil, e
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+				_, cleanup := s.cf.json(cleanupCtx, "DELETE", base+"/"+enc(id), nil)
+				cancel()
+				if cleanup != nil {
+					log.Printf("email rule %s created but ownership persist failed (%v) and rollback failed (%v)", id, e, cleanup)
+					return 0, nil, bad(502, "Email rule created but ownership could not be recorded and cleanup failed; inspect Cloudflare immediately (rule "+id+")")
+				}
+				return 0, nil, bad(502, "Email rule creation rolled back because ownership could not be recorded")
 			}
 			return 201, json.RawMessage(raw), nil
 		}
@@ -172,6 +196,12 @@ func (s *Server) email(r *http.Request, c Client, p []string) (int, any, error) 
 		}
 		raw, e := s.cf.json(r.Context(), "GET", base+"/"+enc(item.ID), nil)
 		if e != nil {
+			if isUpstream404(e) {
+				if de := s.store.Delete(c.Name, "email_rule", item.ID); de != nil {
+					return 0, nil, de
+				}
+				return 200, map[string]any{"deleted": true}, nil
+			}
 			return 0, nil, e
 		}
 		if matcherAddress(raw) != item.Name {

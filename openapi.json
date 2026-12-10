@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Cloudflare Subdomain Bridge",
-    "version": "1.0.0-alpha",
+    "version": "0.1.0-alpha",
     "description": "Self-hosted, API-only Cloudflare subdomain permissions bridge. Credentials and scopes are env-only. Do not expose unauthenticated over public HTTP. See README for limits."
   },
   "servers": [
@@ -873,7 +873,7 @@
         ]
       },
       "post": {
-        "summary": "Upload module Worker without external bindings; public worker subdomain disabled",
+        "summary": "Upload module Worker without external bindings; public worker subdomain disabled; label 'routes' is reserved",
         "tags": [
           "Workers"
         ],
