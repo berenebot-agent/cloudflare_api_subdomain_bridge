@@ -16,6 +16,13 @@ All notable changes are documented here. This project follows
 
 ### Fixed
 
+- The first-run Settings connection panel now starts with only the API token and
+  **Discover accounts and zones** action, with consistent spacing between them.
+  Account and zone fields appear after discovery (including the manual-entry
+  fallback). The preference cards use a compact, responsive three-column grid,
+  no longer stretch to fill empty space, and leave a much smaller gap before
+  **Save settings**.
+
 - A fresh checkout with a Docker-created (root-owned) `./data` bind mount no
   longer restart-loops on `cannot write to data directory /data`. The image
   entrypoint starts as root, takes ownership of the data directory and

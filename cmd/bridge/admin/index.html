@@ -49,47 +49,47 @@
       <div class="page-head"><div><h1>Settings</h1><p>Save the Cloudflare connection, resource refresh and activity retention together.</p></div></div>
       <form id="settings-form">
         <div class="settings-grid">
-        <article class="card connection">
-          <h2>Cloudflare connection</h2>
-          <div id="saved-token"></div>
+          <article class="card connection">
+            <h2>Cloudflare connection</h2>
+            <div id="saved-token"></div>
             <label>API token <input type="password" name="token" autocomplete="off" spellcheck="false" maxlength="512"></label>
             <div class="actions">
               <button type="button" id="discover">Discover accounts and zones</button>
             </div>
+            <p id="connection-note" class="hint">Enter your API token, then discover your account and zone.</p>
             <div class="field-grid" id="discovery" hidden>
               <label>Account <select id="accounts"></select></label>
               <label>Zone <select id="zones"></select></label>
             </div>
-            <div class="field-grid identity">
+            <div class="field-grid identity" id="connection-details" hidden>
               <label>Account ID <input name="account" autocomplete="off" spellcheck="false" required></label>
               <label>Zone ID <input name="zone" autocomplete="off" spellcheck="false" required></label>
               <label>Zone name <input name="domain" placeholder="example.com" autocomplete="off" spellcheck="false" required></label>
             </div>
-            <p id="connection-note" class="hint">You can enter the account and zone details manually.</p>
             <div id="connection-feedback" role="status" class="hint"></div>
-            <div class="actions">
+            <div class="actions" id="test-connection-actions" hidden>
               <button type="button" id="test-connection">Test saved connection</button>
             </div>
-        </article>
+          </article>
 
-        <article class="card">
-          <h2>Resource refresh</h2>
+          <article class="card">
+            <h2>Resource refresh</h2>
             <label>Interval in minutes <input name="interval" type="number" min="0" max="10080" required></label>
             <p class="hint">Set to 0 to refresh manually.</p>
             <div id="refresh-status" role="status"></div>
             <div class="actions">
               <button type="button" id="refresh-now">Refresh now</button>
             </div>
-        </article>
+          </article>
 
-        <article class="card">
-          <h2>Time zone</h2>
+          <article class="card">
+            <h2>Time zone</h2>
             <label>Time zone <select name="timezone"></select></label>
             <p class="hint" id="timezone-note">Used for server log timestamps and times shown in this console.</p>
-        </article>
+          </article>
 
-        <article class="card">
-          <h2>Client activity</h2>
+          <article class="card">
+            <h2>Client activity</h2>
             <label>Keep activity for
               <select name="retention">
                 <option value="1">1 day</option><option value="7">7 days</option>
@@ -101,7 +101,7 @@
             <div class="actions">
               <button type="button" class="danger" id="clear-activity">Clear activity history</button>
             </div>
-        </article>
+          </article>
         </div>
         <p role="alert" id="settings-error" class="error"></p>
         <div class="actions sticky-actions">

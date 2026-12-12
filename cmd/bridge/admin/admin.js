@@ -5,7 +5,7 @@ const field = (form, name) => form.elements.namedItem(name);
 const labels = { dns: 'DNS', workers: 'Workers', tunnels: 'Tunnels', email: 'Email Routing' };
 const services = { dns: 'DNS', worker: 'Workers', worker_route: 'Workers', tunnel: 'Tunnels', tunnel_host: 'Tunnels', tunnel_dns: 'Tunnels', email_rule: 'Email Routing' };
 const resourceKinds = { dns: 'DNS record', worker: 'Worker', worker_route: 'Route', tunnel: 'Tunnel', tunnel_host: 'Hostname', tunnel_dns: 'Tunnel DNS', email_rule: 'Email rule' };
-const state = { csrf: '', settings: null, configured: false, editing: null, editingDomain: '', zones: [], timezoneDetected: false };
+const state = { csrf: '', settings: null, configured: false, discoveryRun: false, editing: null, editingDomain: '', zones: [], timezoneDetected: false };
 const editor = $('editor');
 const confirmation = $('confirmation');
 const settingsForm = $('settings-form');
@@ -75,6 +75,9 @@ function showLogin() {
   $('client-list').replaceChildren();
   $('saved-token').replaceChildren();
   settingsForm.reset();
+  state.discoveryRun = false;
+  $('connection-details').hidden = true;
+  $('discovery').hidden = true;
   $('connection-feedback').replaceChildren();
   $('settings-error').textContent = '';
   field($('client-form'), 'key').value = '';
@@ -274,12 +277,16 @@ async function readStatus(fill = false, statusOnly = false) {
     state.timezoneDetected = false;
     $('connection-note').textContent = data.configured
       ? 'Leave the token field empty to keep the saved token.'
-      : 'You can enter the account and zone details manually.';
+      : state.discoveryRun
+        ? 'Select an account and zone, or enter their details manually.'
+        : 'Enter your API token, then discover your account and zone.';
+    $('connection-details').hidden = !data.configured && !state.discoveryRun;
     syncConnectionRequired();
   }
   if (data.settings) detectTimezone(fill && Boolean(data.settings.timezoneSet));
   timezoneNote();
   $('test-connection').disabled = !data.configured;
+  $('test-connection-actions').hidden = !data.configured;
   $('refresh-now').disabled = !data.configured || ['Refreshing', 'Queued'].includes(data.refresh.state);
   if (previousRefresh !== data.refresh.state && !['Refreshing', 'Queued'].includes(data.refresh.state)) {
     for (const panel of document.querySelectorAll('details[data-resource-id][open]')) {
@@ -311,6 +318,10 @@ function discoverConnection() {
     const token = field(connectionForm, 'token').value.trim();
     const { accounts, zones, warnings } = await api('/settings/discover', 'POST', { token });
     if (token !== field(connectionForm, 'token').value.trim()) return;
+    state.discoveryRun = true;
+    $('connection-details').hidden = false;
+    $('connection-note').textContent = 'Select an account and zone, or enter their details manually.';
+    syncConnectionRequired();
     state.zones = zones || [];
     const list = accounts || [];
     choices($('accounts'), list, 'Select an account', field(connectionForm, 'account').value);
@@ -371,6 +382,11 @@ async function saveConnection(form) {
 
 submit(settingsForm, async form => {
   const dirty = connectionStarted();
+  if (dirty && $('connection-details').hidden) {
+    $('settings-error').textContent = 'Discover your Cloudflare account and zone before saving the connection.';
+    $('discover').focus();
+    return;
+  }
   if (dirty) await saveConnection(form);
   await savePreferences(Number(form.get('interval')), Number(form.get('retention')), form.get('timezone'));
   if (!dirty) message('Settings saved.');
@@ -400,8 +416,8 @@ function connectionStarted() {
 }
 
 function syncConnectionRequired() {
-  const started = connectionStarted();
-  for (const key of ['account', 'zone', 'domain']) field(settingsForm, key).required = started;
+  const required = connectionStarted() && !$('connection-details').hidden;
+  for (const key of ['account', 'zone', 'domain']) field(settingsForm, key).required = required;
 }
 
 settingsForm.addEventListener('input', syncConnectionRequired);

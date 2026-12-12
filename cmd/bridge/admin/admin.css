@@ -46,13 +46,19 @@ h3 { font-size: 1rem; }
 .card, dialog { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1.25rem; }
 .login { max-width: 410px; margin: clamp(2rem, 12vh, 8rem) auto; }
 .login button { justify-self: start; }
-.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; padding-bottom: 4rem; }
-.settings-grid .connection { grid-column: 1 / -1; }
-.sticky-actions {
-  position: sticky; bottom: 0; z-index: 2; padding: .9rem 0 calc(.9rem + env(safe-area-inset-bottom));
-  margin-top: -.4rem; background: linear-gradient(to top, var(--paper) 70%, transparent);
+.settings-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: .75rem; align-items: start;
 }
-#settings-error { margin-top: .6rem; }
+.settings-grid .connection { grid-column: 1 / -1; }
+.settings-grid .card { display: grid; align-content: start; gap: .65rem; }
+.settings-grid h2 { margin-bottom: .25rem; }
+#saved-token:empty { display: none; }
+#settings-form { gap: .65rem; }
+.sticky-actions {
+  position: sticky; bottom: 0; z-index: 2; padding: .65rem 0 calc(.65rem + env(safe-area-inset-bottom));
+  background: linear-gradient(to top, var(--paper) 85%, transparent);
+}
 section { margin-bottom: 2.5rem; }
 form { display: grid; gap: .85rem; }
 label { display: grid; gap: .3rem; font-weight: 700; }
