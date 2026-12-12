@@ -134,6 +134,17 @@ summary { padding: .55rem 0; cursor: pointer; font-weight: 700; color: var(--acc
 .resource small { display: block; font-size: .78rem; overflow-wrap: anywhere; }
 .event span:nth-child(2) { flex: 1 1 10rem; overflow-wrap: anywhere; }
 .event small { flex: 0 1 auto; }
+.event-row { border-top: 0; }
+.event-row > summary.event { list-style: none; cursor: pointer; }
+.event-row > summary.event::-webkit-details-marker { display: none; }
+.event-row > summary.event::before {
+  content: '▸'; flex: 0 0 auto; width: .8rem; color: var(--muted);
+  transition: transform .12s ease;
+}
+.event-row[open] > summary.event::before { content: '▾'; }
+.event-detail { grid-template-columns: auto 1fr; padding: .1rem 0 .6rem 1.25rem; font-size: .88rem; }
+.event-detail dt { color: var(--muted); }
+.event-detail dd { text-align: left; overflow-wrap: anywhere; }
 #refresh-status p + p { margin-top: .25rem; }
 dl { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: .2rem .8rem; }
 dd { margin: 0; text-align: right; }

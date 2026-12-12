@@ -397,7 +397,7 @@ func (s *Server) adminSettings(r *http.Request, action string) (any, error) {
 	current := s.admin.settings
 	switch r.Method + " " + action {
 	case "GET ":
-		stats, err := s.store.read("SELECT COUNT(*), COALESCE(SUM(32+LENGTH(CAST(owner||operation||resource||ts AS BLOB))),0) FROM activity")
+		stats, err := s.store.read("SELECT COUNT(*), COALESCE(SUM(32+LENGTH(CAST(owner||operation||resource||detail||ts AS BLOB))),0) FROM activity")
 		if err != nil {
 			return nil, err
 		}
@@ -634,7 +634,7 @@ func (s *Server) activityResource(result any) string {
 }
 
 func (s *Server) activity(c Client, operation, resource string, status int) {
-	if err := s.store.Audit(c.ID, operation, s.redact(resource), status); err != nil {
+	if err := s.store.Audit(c.ID, operation, s.redact(resource), "", status); err != nil {
 		log.Print("could not record client activity")
 	}
 }

@@ -300,6 +300,27 @@ func TestAdminConfigurationClientLifecycleAndRestore(t *testing.T) {
 	}
 }
 
+// The admin timeline must explain a failed call without replaying it, so the
+// audit row carries the response message as well as the status code.
+func TestActivityRowsRecordFailureReason(t *testing.T) {
+	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if !upstreamSetup(w, r) {
+			cfok(w, []any{})
+		}
+	})
+	a.login()
+	a.configure()
+	c := a.create("Denied", "denied.example.com", []string{"dns"})
+	if w := req(a.s, "POST", "/api/v1/dns", c.Key, `{"name":"elsewhere.example.com","type":"A","content":"203.0.113.9"}`); w.Code != 403 {
+		t.Fatalf("out-of-scope create got %d", w.Code)
+	}
+	var rows []activityRow
+	a.call("GET", "/clients/"+c.ID+"/activity", nil, 200, &rows)
+	if len(rows) != 2 || rows[0].Status != 403 || rows[0].Operation != "POST dns" || !strings.Contains(rows[0].Detail, "outside assigned scope") {
+		t.Fatalf("activity row lost its failure reason: %+v", rows)
+	}
+}
+
 func TestAdminTimezoneSetting(t *testing.T) {
 	defer setTimezone("UTC")
 	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {

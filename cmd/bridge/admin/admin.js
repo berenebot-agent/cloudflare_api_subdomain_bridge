@@ -683,12 +683,21 @@ async function showResources(id, body) {
 async function showActivity(endpoint, body) {
   const rows = await api(endpoint + '/activity');
   body.replaceChildren();
-  for (const [timestamp, operation, resource, status] of rows) {
-    const row = el('div', null, 'event');
-    row.append(el('small', displayDate(timestamp.replace(' ', 'T') + 'Z')),
+  for (const { timestamp, operation, resource, status, detail } of rows) {
+    const code = Number(status);
+    const summary = el('summary', null, 'event');
+    summary.append(el('small', displayDate(timestamp.replace(' ', 'T') + 'Z')),
       el('span', operation + (resource ? ' · ' + resource : '')),
-      badge(Number(status) < 400 ? 'Succeeded' : 'Failed', Number(status) < 400 ? 'good' : 'attention'),
+      badge(code < 400 ? 'Succeeded' : 'Failed', code < 400 ? 'good' : 'attention'),
       el('small', 'HTTP ' + status));
+    const row = el('details', null, 'event-row');
+    row.append(summary);
+    const facts = el('dl', null, 'event-detail');
+    for (const [label, value] of [['Operation', operation], ['Resource', resource || 'Not recorded'], ['Status', 'HTTP ' + status], ['Reason', detail || 'No reason recorded']]) {
+      facts.append(el('dt', label), el('dd', value));
+    }
+    facts.append(el('dt', 'Time'), el('dd', displayDate(timestamp.replace(' ', 'T') + 'Z')));
+    row.append(facts);
     body.append(row);
   }
   if (!rows.length) body.textContent = 'No recent activity.';

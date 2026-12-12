@@ -203,14 +203,16 @@ func (s *Server) adminClients(r *http.Request, path string) (any, error) {
 		visible, err := s.visibleResources(c, resources)
 		return map[string]any{"resources": visible, "manifest": cleanupManifest(resources)}, err
 	case "GET activity":
-		rows, err := s.store.read("SELECT ts,operation,resource,status FROM activity WHERE owner=? ORDER BY id DESC LIMIT 50", c.ID)
+		rows, err := s.store.read("SELECT ts,operation,resource,status,detail FROM activity WHERE owner=? ORDER BY id DESC LIMIT 200", c.ID)
 		if err != nil {
 			return nil, err
 		}
+		out := make([]activityRow, 0, len(rows))
 		for _, row := range rows {
-			row[2] = s.redact(row[2])
+			status, _ := strconv.Atoi(row[3])
+			out = append(out, activityRow{row[0], row[1], s.redact(row[2]), status, s.redact(row[4])})
 		}
-		return rows, nil
+		return out, nil
 	case "POST enable", "POST disable", "POST rotate":
 		switch action {
 		case "enable":

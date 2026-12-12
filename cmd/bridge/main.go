@@ -135,18 +135,19 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.rateAllow(c.ID) {
+		s.auditDenied(c.ID, "rate limit exceeded", 429)
 		failure(w, bad(429, "rate limit exceeded"))
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
 	if len(parts) > 5 {
-		s.auditDenied(c.ID, 404)
+		s.auditDenied(c.ID, "not found", 404)
 		failure(w, bad(404, "not found"))
 		return
 	}
 	permission := strings.TrimPrefix(requestGroup(r.URL.Path), "/api/v1/")
 	if permission != "me" && !hasPermission(c, parts[0]) {
-		s.auditDenied(c.ID, 403)
+		s.auditDenied(c.ID, "capability not granted", 403)
 		failure(w, bad(403, "capability not granted"))
 		return
 	}
@@ -177,6 +178,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	default:
 		e = bad(404, "not found")
 	}
+	// The reason is recorded with the row so the admin timeline can explain a
+	// failure without replaying it against Cloudflare.
+	detail := ""
 	if e != nil {
 		var a apiError
 		if errors.As(e, &a) {
@@ -184,21 +188,22 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		} else {
 			status = 502
 		}
+		detail = e.Error()
 		failure(w, e)
 	} else {
 		send(w, status, result)
 	}
-	if ae := s.store.Audit(c.ID, requestMethod(r.Method)+" "+permission, s.activityResource(result), status); ae != nil {
+	if ae := s.store.Audit(c.ID, requestMethod(r.Method)+" "+permission, s.activityResource(result), s.redact(detail), status); ae != nil {
 		log.Printf("audit write failed: %v", ae)
 	}
 }
 
 // auditDenied records authorization failures attributable to a client.
-func (s *Server) auditDenied(client string, status int) {
+func (s *Server) auditDenied(client, detail string, status int) {
 	if s.store == nil {
 		return
 	}
-	if ae := s.store.Audit(client, "Request denied", "", status); ae != nil {
+	if ae := s.store.Audit(client, "Request denied", "", s.redact(detail), status); ae != nil {
 		log.Printf("audit write failed: %v", ae)
 	}
 }

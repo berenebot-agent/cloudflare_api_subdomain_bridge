@@ -70,7 +70,31 @@ func OpenStore(path string) (*Store, error) {
 		s.Close()
 		return nil, err
 	}
+	// activity.detail was added after the first release; earlier databases
+	// gain it here with an empty value for every existing row.
+	if exists, err := s.columnExists("activity", "detail"); err != nil {
+		s.Close()
+		return nil, err
+	} else if !exists {
+		if err := s.exec(`ALTER TABLE activity ADD COLUMN detail TEXT NOT NULL DEFAULT ''`); err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+func (s *Store) columnExists(table, column string) (bool, error) {
+	rows, err := s.read(`SELECT 1 FROM pragma_table_info(?) WHERE name=?`, table, column)
+	return len(rows) != 0, err
+}
+
+type activityRow struct {
+	Timestamp string `json:"timestamp"`
+	Operation string `json:"operation"`
+	Resource  string `json:"resource,omitempty"`
+	Status    int    `json:"status"`
+	Detail    string `json:"detail,omitempty"`
 }
 
 func (s *Store) Close() {
@@ -283,8 +307,8 @@ func (s *Store) read(query string, args ...string) ([][]string, error) {
 	}
 }
 
-func (s *Store) Audit(owner, operation, resource string, status int) error {
-	return s.write(`INSERT INTO activity(owner,operation,resource,status) VALUES(?,?,?,?)`, owner, operation, resource, fmt.Sprint(status))
+func (s *Store) Audit(owner, operation, resource, detail string, status int) error {
+	return s.write(`INSERT INTO activity(owner,operation,resource,detail,status) VALUES(?,?,?,?,?)`, owner, operation, resource, detail, fmt.Sprint(status))
 }
 
 func (s *Store) removeMissing(r Resource, resource string) error {
