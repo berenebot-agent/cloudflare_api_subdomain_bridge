@@ -81,24 +81,29 @@ function showLogin() {
   field($('login-form'), 'username').focus();
 }
 
-async function openSession(session) {
-  state.csrf = session.csrf;
-  state.configured = session.configured;
-  const path = location.pathname;
-  const page = path.endsWith('/settings') || !state.configured ? 'settings' : 'clients';
+function showPage(page, session) {
   const url = '/admin/' + page;
-  if (path !== url) history.replaceState(null, '', url);
-  $('login').hidden = true;
-  $('header-actions').hidden = false;
-  $('navigation').hidden = false;
+  if (location.pathname !== url) history.replaceState(null, '', url);
+  for (const id of ['clients', 'settings']) $(id).hidden = id !== page;
   for (const link of $('navigation').querySelectorAll('a')) {
     if (link.getAttribute('href') === url) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  $(page).hidden = false;
-  const docs = new URL('/docs', location.origin);
-  if (session.apiPort) docs.port = session.apiPort;
-  $('api-docs').href = docs.href;
+  if (session?.apiPort) {
+    const docs = new URL('/docs', location.origin);
+    docs.port = session.apiPort;
+    $('api-docs').href = docs.href;
+  }
+}
+
+async function openSession(session) {
+  state.csrf = session.csrf;
+  state.configured = session.configured;
+  $('login').hidden = true;
+  $('header-actions').hidden = false;
+  $('navigation').hidden = false;
+  const page = location.pathname.endsWith('/settings') || !state.configured ? 'settings' : 'clients';
+  showPage(page, session);
   await readStatus(true);
   if (page === 'clients') await showClients();
 }
@@ -304,11 +309,20 @@ $('zones').addEventListener('change', () => {
 });
 
 submit(connectionForm, async form => {
+  const saving = !state.configured;
   const result = await api('/settings/connection', 'PUT', Object.fromEntries(form));
   field(connectionForm, 'token').value = '';
   $('discovery').hidden = true;
   await readStatus(true);
-  discoveryFeedback(result, 'Connection saved.');
+  if (!saving) {
+    discoveryFeedback(result, 'Connection saved.');
+    return;
+  }
+  // First save finishes the setup wizard: move on to the clients page.
+  showPage('clients');
+  await showClients();
+  message('Connection saved.');
+  window.scrollTo(0, 0);
 }, $('connection-feedback'));
 
 $('test-connection').addEventListener('click', () => run($('test-connection'), async () => {
