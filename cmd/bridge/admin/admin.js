@@ -5,10 +5,11 @@ const field = (form, name) => form.elements.namedItem(name);
 const labels = { dns: 'DNS', workers: 'Workers', tunnels: 'Tunnels', email: 'Email Routing' };
 const services = { dns: 'DNS', worker: 'Workers', worker_route: 'Workers', tunnel: 'Tunnels', tunnel_host: 'Tunnels', tunnel_dns: 'Tunnels', email_rule: 'Email Routing' };
 const resourceKinds = { dns: 'DNS record', worker: 'Worker', worker_route: 'Route', tunnel: 'Tunnel', tunnel_host: 'Hostname', tunnel_dns: 'Tunnel DNS', email_rule: 'Email rule' };
-const state = { csrf: '', settings: null, configured: false, editing: null, editingDomain: '', zones: [] };
+const state = { csrf: '', settings: null, configured: false, editing: null, editingDomain: '', zones: [], timezoneDetected: false };
 const editor = $('editor');
 const confirmation = $('confirmation');
-const connectionForm = $('connection-form');
+const settingsForm = $('settings-form');
+const connectionForm = settingsForm;
 let previousRefresh = '';
 
 function el(tag, text, className) {
@@ -73,7 +74,9 @@ function showLogin() {
   for (const id of ['header-actions', 'navigation', 'clients', 'settings']) $(id).hidden = true;
   $('client-list').replaceChildren();
   $('saved-token').replaceChildren();
-  connectionForm.reset();
+  settingsForm.reset();
+  $('connection-feedback').replaceChildren();
+  $('settings-error').textContent = '';
   field($('client-form'), 'key').value = '';
   editor.close();
   confirmation.close();
@@ -187,16 +190,50 @@ function displayDate(value) {
   return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', ...(zone ? { timeZone: zone } : {}) });
 }
 
+function browserTimezone() {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return zone && validZoneName(zone) ? zone : '';
+  } catch {
+    return '';
+  }
+}
+
+// Mirrors validTimezone in admin.go so a browser zone the server would reject
+// is never offered or auto-selected.
+function validZoneName(name) {
+  return /^[A-Za-z0-9/_.+-]{1,64}$/.test(name) && !/^local$/i.test(name);
+}
+
 function timezoneOptions(select) {
-  const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const browser = browserTimezone();
   let zones;
   try {
     zones = Intl.supportedValuesOf('timeZone');
   } catch {
-    zones = ['UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'Asia/Kolkata', 'Asia/Shanghai', 'Asia/Tokyo', 'Australia/Sydney', 'Pacific/Auckland'];
+    zones = ['Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'Asia/Kolkata', 'Asia/Shanghai', 'Asia/Tokyo', 'Australia/Sydney', 'Pacific/Auckland'];
   }
+  // Intl.supportedValuesOf omits bare UTC, and the stored default is UTC.
+  if (!zones.includes('UTC')) zones.unshift('UTC');
   if (browser && !zones.includes(browser)) zones.push(browser);
   select.replaceChildren(...zones.map(zone => new Option(zone === browser ? zone + ' (this browser)' : zone, zone)));
+}
+
+// The server stores one preferences document, so the time zone is detected
+// from the browser until an operator saves an explicit choice.
+function detectTimezone(hasSaved) {
+  const select = field(settingsForm, 'timezone');
+  const browser = browserTimezone();
+  if (hasSaved || !browser) return;
+  if (![...select.options].some(option => option.value === browser)) select.add(new Option(browser, browser));
+  select.value = browser;
+  state.timezoneDetected = true;
+}
+
+function timezoneNote() {
+  $('timezone-note').textContent = state.timezoneDetected
+    ? 'Detected from this browser. Save settings to keep it.'
+    : 'Used for server log timestamps and times shown in this console.';
 }
 
 function bytes(size) {
@@ -228,16 +265,20 @@ async function readStatus(fill = false, statusOnly = false) {
     for (const key of ['account', 'zone', 'domain']) field(connectionForm, key).value = cf[key];
     $('saved-token').replaceChildren();
     if (data.configured) $('saved-token').append(secretControls('Saved API token', '/settings/token'));
-    field($('refresh-form'), 'interval').value = interval;
-    field($('retention-form'), 'retention').value = retention;
-    const timezone = field($('timezone-form'), 'timezone');
+    field(settingsForm, 'interval').value = interval;
+    field(settingsForm, 'retention').value = retention;
+    const timezone = field(settingsForm, 'timezone');
     const savedZone = data.settings.timezone || 'UTC';
     if (![...timezone.options].some(option => option.value === savedZone)) timezone.add(new Option(savedZone, savedZone));
     timezone.value = savedZone;
+    state.timezoneDetected = false;
     $('connection-note').textContent = data.configured
       ? 'Leave the token field empty to keep the saved token.'
       : 'You can enter the account and zone details manually.';
+    syncConnectionRequired();
   }
+  if (data.settings) detectTimezone(fill && Boolean(data.settings.timezoneSet));
+  timezoneNote();
   $('test-connection').disabled = !data.configured;
   $('refresh-now').disabled = !data.configured || ['Refreshing', 'Queued'].includes(data.refresh.state);
   if (previousRefresh !== data.refresh.state && !['Refreshing', 'Queued'].includes(data.refresh.state)) {
@@ -308,22 +349,32 @@ $('zones').addEventListener('change', () => {
   }
 });
 
-submit(connectionForm, async form => {
+async function saveConnection(form) {
   const saving = !state.configured;
-  const result = await api('/settings/connection', 'PUT', Object.fromEntries(form));
+  const result = await api('/settings/connection', 'PUT', {
+    token: form.get('token'), account: form.get('account'), zone: form.get('zone'), domain: form.get('domain')
+  });
   field(connectionForm, 'token').value = '';
   $('discovery').hidden = true;
+  state.configured = true;
   await readStatus(true);
-  if (!saving) {
-    discoveryFeedback(result, 'Connection saved.');
+  if (saving) {
+    // First save finishes the setup wizard: move on to the clients page.
+    showPage('clients');
+    await showClients();
+    message('Connection saved.');
+    window.scrollTo(0, 0);
     return;
   }
-  // First save finishes the setup wizard: move on to the clients page.
-  showPage('clients');
-  await showClients();
-  message('Connection saved.');
-  window.scrollTo(0, 0);
-}, $('connection-feedback'));
+  discoveryFeedback(result, 'Connection saved.');
+}
+
+submit(settingsForm, async form => {
+  const dirty = connectionStarted();
+  if (dirty) await saveConnection(form);
+  await savePreferences(Number(form.get('interval')), Number(form.get('retention')), form.get('timezone'));
+  if (!dirty) message('Settings saved.');
+}, $('settings-error'));
 
 $('test-connection').addEventListener('click', () => run($('test-connection'), async () => {
   try {
@@ -336,14 +387,26 @@ $('test-connection').addEventListener('click', () => run($('test-connection'), a
 
 async function savePreferences(interval, retention, timezone) {
   await api('/settings/preferences', 'PUT', { interval, retention, timezone });
+  state.timezoneDetected = false;
   await readStatus();
   message('Settings saved.');
 }
 
-timezoneOptions(field($('timezone-form'), 'timezone'));
-submit($('refresh-form'), form => savePreferences(Number(form.get('interval')), state.settings.retention, state.settings.timezone));
-submit($('retention-form'), form => savePreferences(state.settings.interval, Number(form.get('retention')), state.settings.timezone));
-submit($('timezone-form'), form => savePreferences(state.settings.interval, state.settings.retention, form.get('timezone')));
+// One form, one Save: the connection block only has to be complete once the
+// operator actually starts entering one, so preferences save on their own.
+// Marking the identity fields required lets the browser flag gaps itself.
+function connectionStarted() {
+  return ['token', 'account', 'zone', 'domain'].some(key => String(field(settingsForm, key).value || '').trim());
+}
+
+function syncConnectionRequired() {
+  const started = connectionStarted();
+  for (const key of ['account', 'zone', 'domain']) field(settingsForm, key).required = started;
+}
+
+settingsForm.addEventListener('input', syncConnectionRequired);
+
+timezoneOptions(field(settingsForm, 'timezone'));
 $('refresh-now').addEventListener('click', () => run($('refresh-now'), async () => {
   await api('/settings/refresh', 'POST');
   await readStatus();

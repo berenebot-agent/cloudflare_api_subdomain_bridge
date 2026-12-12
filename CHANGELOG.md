@@ -55,6 +55,14 @@ All notable changes are documented here. This project follows
 
 ### Changed
 
+- The Settings page is one form with one **Save settings** button instead of
+  four cards each with its own save. Connection, refresh interval, time zone
+  and activity retention are written together (the connection is only sent
+  when one of its fields is filled in). The time zone is detected from the
+  browser and pre-selected until an operator saves an explicit choice, so a
+  fresh instance no longer starts on UTC for everyone. `Settings.timezoneSet`
+  records whether a zone was ever chosen.
+
 - Runtime image moved from `debian:bookworm-slim` + an `apt-get upgrade`
   layer to Google's distroless glibc base, with `libsqlite3.so.0` and the
   CA bundle copied explicitly from the builder. Roughly a quarter of the

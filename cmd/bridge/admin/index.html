@@ -46,12 +46,12 @@
     </section>
 
     <section id="settings" hidden>
-      <div class="page-head"><div><h1>Settings</h1><p>Cloudflare connection, resource refresh and activity retention.</p></div></div>
-      <div class="settings-grid">
+      <div class="page-head"><div><h1>Settings</h1><p>Save the Cloudflare connection, resource refresh and activity retention together.</p></div></div>
+      <form id="settings-form">
+        <div class="settings-grid">
         <article class="card connection">
           <h2>Cloudflare connection</h2>
           <div id="saved-token"></div>
-          <form id="connection-form">
             <label>API token <input type="password" name="token" autocomplete="off" spellcheck="false" maxlength="512"></label>
             <div class="actions">
               <button type="button" id="discover">Discover accounts and zones</button>
@@ -68,39 +68,28 @@
             <p id="connection-note" class="hint">You can enter the account and zone details manually.</p>
             <div id="connection-feedback" role="status" class="hint"></div>
             <div class="actions">
-              <button class="primary">Save connection</button>
               <button type="button" id="test-connection">Test saved connection</button>
             </div>
-          </form>
         </article>
 
         <article class="card">
           <h2>Resource refresh</h2>
-          <form id="refresh-form">
             <label>Interval in minutes <input name="interval" type="number" min="0" max="10080" required></label>
             <p class="hint">Set to 0 to refresh manually.</p>
             <div id="refresh-status" role="status"></div>
             <div class="actions">
-              <button>Save interval</button>
               <button type="button" id="refresh-now">Refresh now</button>
             </div>
-          </form>
         </article>
 
         <article class="card">
-          <h2>Timezone</h2>
-          <form id="timezone-form">
+          <h2>Time zone</h2>
             <label>Time zone <select name="timezone"></select></label>
-            <p class="hint">Used for server log timestamps and times shown in this console. UTC is the default.</p>
-            <div class="actions">
-              <button>Save time zone</button>
-            </div>
-          </form>
+            <p class="hint" id="timezone-note">Used for server log timestamps and times shown in this console.</p>
         </article>
 
         <article class="card">
           <h2>Client activity</h2>
-          <form id="retention-form">
             <label>Keep activity for
               <select name="retention">
                 <option value="1">1 day</option><option value="7">7 days</option>
@@ -110,12 +99,15 @@
             </label>
             <dl id="activity-stats"></dl>
             <div class="actions">
-              <button>Save retention</button>
               <button type="button" class="danger" id="clear-activity">Clear activity history</button>
             </div>
-          </form>
         </article>
-      </div>
+        </div>
+        <p role="alert" id="settings-error" class="error"></p>
+        <div class="actions sticky-actions">
+          <button class="primary">Save settings</button>
+        </div>
+      </form>
     </section>
   </main>
 

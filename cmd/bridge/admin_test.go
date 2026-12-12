@@ -316,6 +316,11 @@ func TestAdminTimezoneSetting(t *testing.T) {
 	if got.Settings.Timezone != "UTC" {
 		t.Fatalf("default timezone = %q, want UTC", got.Settings.Timezone)
 	}
+	// Until an operator chooses a zone the console is free to detect one, so
+	// the flag must stay clear and survive only once a choice is saved.
+	if got.Settings.TimezoneSet {
+		t.Fatal("default timezone reported as chosen")
+	}
 	for _, name := range []string{"Mars/Olympus", "../etc/passwd", "Local", "not a zone"} {
 		a.call("PUT", "/settings/preferences", map[string]any{"interval": 0, "retention": 30, "timezone": name}, 400, nil)
 	}
@@ -329,6 +334,9 @@ func TestAdminTimezoneSetting(t *testing.T) {
 	if got.Settings.Timezone != "Asia/Tokyo" || got.Settings.Retention != 7 {
 		t.Fatalf("settings = %+v, want Asia/Tokyo retained with retention 7", got.Settings)
 	}
+	if !got.Settings.TimezoneSet {
+		t.Fatal("saved timezone not reported as chosen")
+	}
 	// The zone is persisted with the other settings and re-applied on load.
 	setTimezone("UTC")
 	restarted := &Server{cfg: Config{AdminUsername: "admin", AdminPassword: adminPassword}, store: a.s.store}
@@ -337,6 +345,9 @@ func TestAdminTimezoneSetting(t *testing.T) {
 	}
 	if restarted.admin.settings.Timezone != "Asia/Tokyo" || timezoneLocation().String() != "Asia/Tokyo" {
 		t.Fatalf("restored timezone = %q with configured %q, want Asia/Tokyo", restarted.admin.settings.Timezone, timezoneLocation().String())
+	}
+	if !restarted.admin.settings.TimezoneSet {
+		t.Fatal("restored timezone lost its chosen flag")
 	}
 	// An explicitly empty timezone resets to UTC.
 	a.s = restarted

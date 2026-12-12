@@ -35,6 +35,9 @@ type settings struct {
 	Interval   int        `json:"interval"`
 	Retention  int        `json:"retention"`
 	Timezone   string     `json:"timezone"`
+	// TimezoneSet records that an operator chose the zone, so the console only
+	// auto-detects the browser zone while this is false.
+	TimezoneSet bool `json:"timezoneSet,omitempty"`
 }
 
 type adminSession struct {
@@ -518,6 +521,9 @@ func (s *Server) adminSettings(r *http.Request, action string) (any, error) {
 			}
 		}
 		current.Interval, current.Retention, current.Timezone = input.Interval, input.Retention, timezone
+		if input.Timezone != nil {
+			current.TimezoneSet = true
+		}
 		if err := s.saveSettings(current, true); err != nil {
 			return nil, err
 		}
