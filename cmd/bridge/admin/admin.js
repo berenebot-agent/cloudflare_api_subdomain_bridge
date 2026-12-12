@@ -599,12 +599,16 @@ function detailPanel(id, label, load, open) {
   const panel = el('details');
   panel.id = id;
   const body = el('div', null, 'detail-body');
-  panel.append(el('summary', label), body);
-  panel.addEventListener('toggle', async () => {
-    if (!panel.open) return;
+  const summary = el('summary');
+  summary.append(el('span', label));
+  panel.append(summary, body);
+  panel.reload = async () => {
     body.textContent = 'Loading…';
     try { await load(body); }
     catch (error) { body.replaceChildren(el('p', error.message, 'error')); }
+  };
+  panel.addEventListener('toggle', async () => {
+    if (panel.open) await panel.reload();
   });
   panel.open = open;
   return panel;
@@ -664,6 +668,7 @@ function clientRows(client, domain, expanded) {
     remove.textContent = managed ? 'Delete client and resources' : 'Delete client';
   }, expanded.has(resourcePanelID));
   resources.dataset.resourceId = client.id;
+  resources.querySelector('summary').append(refreshButton(client, resources));
   const keyCell = el('td');
   keyCell.append(secretControls('API key', endpoint + '/key'));
   row.append(name, tags, keyCell, actionCell);
@@ -674,6 +679,42 @@ function clientRows(client, domain, expanded) {
     detailPanel(activityPanelID, 'Recent activity', body => showActivity(endpoint, body), expanded.has(activityPanelID)));
   details.append(detailCell);
   return [row, details];
+}
+
+// Reloads one client's resources from live Cloudflare state. Inventory is
+// fetched zone-wide, so the button queues a refresh and then waits for the
+// newest snapshot to land before redrawing the panel.
+async function refreshResources(client, panel) {
+  const endpoint = '/clients/' + client.id;
+  const { state: queued } = await api(endpoint + '/refresh', 'POST');
+  // A refresh that was already pending or running started before this click,
+  // so wait for that one to finish and then ask for the snapshot after it.
+  if (queued !== 'Refreshing' && queued !== 'Queued') return;
+  await waitForRefresh();
+  if (panel.open) await panel.reload();
+}
+
+async function waitForRefresh() {
+  const deadline = Date.now() + 120000;
+  while (Date.now() < deadline) {
+    const { refresh } = await api('/settings/status');
+    if (!['Refreshing', 'Queued'].includes(refresh.state)) {
+      if (refresh.state === 'Refresh incomplete' || refresh.state === 'Failed') {
+        throw new Error('Refresh failed: ' + (refresh.error || refresh.state));
+      }
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  throw new Error('Refresh is taking longer than expected; reopen the panel later.');
+}
+
+function refreshButton(client, panel) {
+  const control = button('Reload', () => refreshResources(client, panel), 'quiet small');
+  control.title = 'Reload resources from Cloudflare';
+  // The click must not toggle the panel open or shut.
+  control.addEventListener('click', event => event.stopPropagation());
+  return control;
 }
 
 async function showResources(id, body) {

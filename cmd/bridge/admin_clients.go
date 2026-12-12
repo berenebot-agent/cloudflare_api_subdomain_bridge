@@ -202,6 +202,13 @@ func (s *Server) adminClients(r *http.Request, path string) (any, error) {
 	case "GET resources":
 		visible, err := s.visibleResources(c, resources)
 		return map[string]any{"resources": visible, "manifest": cleanupManifest(resources)}, err
+	case "POST refresh":
+		// Manual reload from the resources panel. Inventory is fetched for the
+		// whole zone at once, so a stale list may just predate a change made
+		// outside this console; always queue, and let queueRefresh drop the
+		// request when one is already running.
+		s.queueRefresh()
+		return map[string]string{"state": s.admin.inventory.status.State}, nil
 	case "GET activity":
 		rows, err := s.store.read("SELECT ts,operation,resource,status,detail FROM activity WHERE owner=? ORDER BY id DESC LIMIT 200", c.ID)
 		if err != nil {

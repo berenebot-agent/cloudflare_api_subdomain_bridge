@@ -509,6 +509,41 @@ func TestAdminRefreshAndCleanupRetries(t *testing.T) {
 	a.call("GET", p+"/key", nil, 404, nil)
 }
 
+func TestClientRefreshQueuesInventory(t *testing.T) {
+	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if !upstreamSetup(w, r) {
+			cfok(w, []any{})
+		}
+	})
+	a.login()
+	a.configure()
+	c := a.create("Preview", "preview.example.com", []string{"dns"})
+	a.call("GET", "/clients/unknown/resources", nil, 404, nil)
+
+	var queued struct{ State string }
+	a.call("POST", "/clients/"+c.ID+"/refresh", nil, 200, &queued)
+	if queued.State != "Queued" || a.s.admin.inventory.status.State != "Queued" {
+		t.Fatalf("refresh did not queue: %+v", a.s.admin.inventory.status)
+	}
+	select {
+	case <-a.s.admin.wake:
+	default:
+		t.Fatal("manual refresh did not wake the maintenance loop")
+	}
+
+	// Asking again while one is pending must not queue twice or fail.
+	a.call("POST", "/clients/"+c.ID+"/refresh", nil, 200, nil)
+	if a.s.admin.inventory.status.State != "Queued" {
+		t.Fatalf("second request clobbered the pending state: %+v", a.s.admin.inventory.status)
+	}
+}
+
+func TestClientRefreshRequiresConnection(t *testing.T) {
+	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {})
+	a.login()
+	a.call("POST", "/clients/unknown/refresh", nil, 409, nil)
+}
+
 func TestRefreshDiscardsOlderResults(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
