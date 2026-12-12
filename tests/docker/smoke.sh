@@ -21,11 +21,12 @@ docker volume create "$VOL" >/dev/null
 
 start() {
   mode=$1
+  volume=${2:-$VOL}
   admin_flags=()
   if [ "$mode" = dedicated ]; then
     admin_flags=(-e BRIDGE_ADMIN_PORT=8081 -p 127.0.0.1::8081)
   fi
-  docker run -d --name "$NAME" -p 127.0.0.1::8080 -v "$VOL:/data" \
+  docker run -d --name "$NAME" -p 127.0.0.1::8080 -v "$volume:/data" \
     --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
     -e BRIDGE_ADMIN_USERNAME=admin -e "BRIDGE_ADMIN_PASSWORD=$PASSWORD" \
     "${admin_flags[@]}" "$IMG" >/dev/null
@@ -75,4 +76,22 @@ start dedicated
 CSRF=$(login)
 curl -fsS -b "$TMP/cookies" "$ADMIN/admin/api/settings" | python3 -c \
   'import json, sys; x=json.load(sys.stdin); assert x["settings"]["interval"] == 0; assert x["settings"]["retention"] == 7'
+
+docker rm -f "$NAME" >/dev/null
+# A bind mount the container cannot write (Docker creates ./data as root) is
+# rejected with an actionable message instead of a bare chmod/permission error.
+mkdir -m 0700 "$TMP/bind"
+set +e
+out=$(docker run --rm --user 65534:65534 -v "$TMP/bind:/data" \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+  -e BRIDGE_ADMIN_USERNAME=admin -e "BRIDGE_ADMIN_PASSWORD=$PASSWORD" "$IMG" 2>&1)
+set -e
+case "$out" in
+  *"cannot write to data directory /data"*) ;;
+  *) printf '%s\n' "$out" >&2; fail "unwritable data directory was not reported clearly" ;;
+esac
+case "$out" in
+  *"chmod /data: operation not permitted"*) fail "raw chmod error surfaced" ;;
+esac
+
 echo "SMOKE PASS"

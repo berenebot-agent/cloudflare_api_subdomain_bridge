@@ -108,7 +108,7 @@ Expand **Recent activity** to see the latest operations and outcomes. Settings c
 
 ## Credentials, backups, and upgrades
 
-SQLite contains the Cloudflare API token and client keys **in plaintext**. Treat the database, WAL and all backups as credentials. The process keeps the data directory owner-only and the database files at mode 0600. Keep the administrator password private wherever you set it: shell history, `.env` and any checked-in Compose file all count as secrets. Never run two bridge instances against the same database.
+SQLite contains the Cloudflare API token and client keys **in plaintext**. Treat the database, WAL and all backups as credentials. The process keeps the data directory owner-only and the database files at mode 0600. If the data directory was created by Docker or restored by the operator, the process cannot always tighten its mode; it logs a warning and continues, so set the mode yourself. Keep the administrator password private wherever you set it: shell history, `.env` and any checked-in Compose file all count as secrets. Never run two bridge instances against the same database.
 
 To back up, stop the bridge and copy the entire `./data` directory to protected storage. Back up the deployment configuration and administrator credentials separately or protect them equally. For example, using the same Compose options you used to start it:
 

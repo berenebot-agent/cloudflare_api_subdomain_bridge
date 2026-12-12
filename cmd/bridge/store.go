@@ -35,11 +35,13 @@ func OpenStore(path string) (*Store, error) {
 	}
 	err = file.Chmod(0600)
 	file.Close()
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrPermission) {
 		return nil, err
 	}
+	// WAL/SHM sidecars are created by the process itself, so these only fail
+	// for a database restored over a pre-existing sidecar.
 	for _, suffix := range []string{"-wal", "-shm"} {
-		if err = os.Chmod(path+suffix, 0600); err != nil && !os.IsNotExist(err) {
+		if err = os.Chmod(path+suffix, 0600); err != nil && !os.IsNotExist(err) && !errors.Is(err, os.ErrPermission) {
 			return nil, err
 		}
 	}

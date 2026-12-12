@@ -1437,6 +1437,51 @@ func TestStoreFilePermissions(t *testing.T) {
 	}
 }
 
+// A data directory the process cannot chmod (bind mount owned by another
+// user) must still start when the operator already supplied it, and a
+// missing one is created owner-only.
+func TestEnsureDataDir(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "nested", "data")
+	if e := ensureDataDir(missing, filepath.Join(missing, "bridge.db")); e != nil {
+		t.Fatal(e)
+	}
+	if info, e := os.Stat(missing); e != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("missing directory not created with mode 0700: %v %v", info, e)
+	}
+
+	existing := filepath.Join(root, "existing")
+	if e := os.Mkdir(existing, 0755); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Chmod(existing, 0755); e != nil {
+		t.Fatal(e)
+	}
+	db := filepath.Join(existing, "bridge.db")
+	if e := os.WriteFile(db, []byte("x"), 0644); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Chmod(db, 0644); e != nil {
+		t.Fatal(e)
+	}
+	if e := ensureDataDir(existing, db); e != nil {
+		t.Fatal(e)
+	}
+	if info, e := os.Stat(db); e != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("database not tightened to 0600: %v %v", info, e)
+	}
+
+	if os.Getuid() != 0 {
+		locked := filepath.Join(root, "locked")
+		if e := os.Mkdir(locked, 0500); e != nil {
+			t.Fatal(e)
+		}
+		if e := ensureDataDir(locked, filepath.Join(locked, "bridge.db")); e == nil {
+			t.Fatal("unwritable data directory accepted")
+		}
+	}
+}
+
 // The README quick start shows a copy-pasteable compose file. Startup rejects
 // short and placeholder-looking passwords, so the documented example must
 // actually boot the bridge.

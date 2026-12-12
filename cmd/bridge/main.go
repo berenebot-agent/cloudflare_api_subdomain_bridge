@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -327,6 +328,44 @@ func parsed[T any](raw json.RawMessage) (T, error) {
 	e := json.Unmarshal(raw, &v)
 	return v, e
 }
+
+// ensureDataDir creates the data directory if it is missing. Permission
+// tightening and the SQLite journal files are applied to what the process
+// can own; a directory the operator prepared (bind mount, restore) is used
+// as-is, and an existing database is not refused when its parent cannot be
+// chmodded.
+func ensureDataDir(dir, dbPath string) error {
+	created := false
+	if _, e := os.Stat(dir); os.IsNotExist(e) {
+		if e = os.MkdirAll(dir, 0700); e != nil {
+			return e
+		}
+		created = true
+	}
+	if e := os.Chmod(dir, 0700); e != nil {
+		if created {
+			return e
+		}
+		// A bind mount owned by another user (Docker creates ./data as
+		// root) cannot be chmodded, and the ledger cannot be written either.
+		// Probe before SQLite produces a bare "unable to open database file".
+		probe := filepath.Join(dir, ".bridge-write-test")
+		if f, err := os.OpenFile(probe, os.O_CREATE|os.O_WRONLY, 0600); err == nil {
+			f.Close()
+			os.Remove(probe)
+			log.Printf("warning: cannot restrict %s to mode 0700: %v", dir, e)
+		} else {
+			return fmt.Errorf("cannot write to data directory %s: %v (running as uid %d; the directory must be owned by that user, e.g. sudo chown 10001:10001 data)", dir, err, os.Getuid())
+		}
+	}
+	if _, e := os.Stat(dbPath); e == nil {
+		if e = os.Chmod(dbPath, 0600); e != nil {
+			log.Printf("warning: cannot restrict %s to mode 0600: %v", dbPath, e)
+		}
+	}
+	return nil
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--healthcheck" {
 		port := os.Getenv("BRIDGE_PORT")
@@ -350,13 +389,10 @@ func main() {
 		log.Printf("\n%s\n!! CONFIGURATION ERROR - refusing to start\n!! %v\n%s", bar, e, bar)
 		os.Exit(1)
 	}
-	if e = os.MkdirAll(c.DataDir, 0700); e != nil {
-		log.Fatal(e)
-	}
-	if e = os.Chmod(c.DataDir, 0700); e != nil {
-		log.Fatal(e)
-	}
 	dbPath := filepath.Join(c.DataDir, "bridge.db")
+	if e = ensureDataDir(c.DataDir, dbPath); e != nil {
+		log.Fatal(e)
+	}
 	store, e := OpenStore(dbPath)
 	if e != nil {
 		log.Fatal(e)
