@@ -123,7 +123,12 @@
     <h2 id="editor-title"></h2>
     <form id="client-form">
       <label>Client name <input name="name" maxlength="100" required></label>
-      <label>Assigned subdomain <input name="scope" autocomplete="off" spellcheck="false" required></label>
+      <label>Assigned subdomain
+        <span class="suffix-field">
+          <input name="scope" autocomplete="off" spellcheck="false" aria-describedby="scope-suffix" required>
+          <span class="suffix" id="scope-suffix" hidden></span>
+        </span>
+      </label>
       <label class="check"><input type="checkbox" name="descendants"> Include descendant subdomains</label>
       <fieldset>
         <legend>Permissions</legend>

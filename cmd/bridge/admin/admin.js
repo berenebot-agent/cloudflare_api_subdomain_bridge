@@ -5,7 +5,7 @@ const field = (form, name) => form.elements.namedItem(name);
 const labels = { dns: 'DNS', workers: 'Workers', tunnels: 'Tunnels', email: 'Email Routing' };
 const services = { dns: 'DNS', worker: 'Workers', worker_route: 'Workers', tunnel: 'Tunnels', tunnel_host: 'Tunnels', tunnel_dns: 'Tunnels', email_rule: 'Email Routing' };
 const resourceKinds = { dns: 'DNS record', worker: 'Worker', worker_route: 'Route', tunnel: 'Tunnel', tunnel_host: 'Hostname', tunnel_dns: 'Tunnel DNS', email_rule: 'Email rule' };
-const state = { csrf: '', settings: null, configured: false, editing: null, zones: [] };
+const state = { csrf: '', settings: null, configured: false, editing: null, editingDomain: '', zones: [] };
 const editor = $('editor');
 const confirmation = $('confirmation');
 const connectionForm = $('connection-form');
@@ -365,6 +365,13 @@ confirmation.addEventListener('cancel', event => {
 });
 editor.addEventListener('close', () => { field($('client-form'), 'key').value = ''; });
 
+// Keep the locked zone suffix out of the box even when a full hostname is pasted.
+field($('client-form'), 'scope').addEventListener('input', event => {
+  const input = event.target;
+  const prefix = scopeParts(input.value, state.editingDomain).prefix;
+  if (prefix !== input.value) input.value = prefix;
+});
+
 $('clear-activity').addEventListener('click', () => confirmAction(
   'Clear activity history?', 'This will remove the activity history for all clients.', 'Clear history',
   async () => { await api('/settings/activity', 'DELETE'); await readStatus(); message('Activity history cleared.'); }
@@ -375,20 +382,42 @@ $('copy-docs').addEventListener('click', () => run($('copy-docs'), async () => {
   message('API documentation URL copied.');
 }));
 
+function scopeParts(value, domain) {
+  const host = String(value || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!domain) return { prefix: host, suffix: '' };
+  if (host === domain) return { prefix: '@', suffix: '' };
+  if (host.endsWith('.' + domain)) return { prefix: host.slice(0, -domain.length - 1), suffix: '.' + domain };
+  return { prefix: host, suffix: '' };
+}
+
+function scopeHost(form, domain) {
+  const prefix = String(form.get('scope') || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!domain) return prefix;
+  if (!prefix || prefix === '@') return domain;
+  if (prefix === domain || prefix.endsWith('.' + domain)) return prefix;
+  return prefix + '.' + domain;
+}
+
 function showEditor(client, domain) {
   state.editing = client;
+  state.editingDomain = domain || '';
   const form = $('client-form');
   form.reset();
   $('editor-title').textContent = client ? 'Edit client' : 'Add client';
   $('editor-error').textContent = '';
   $('editor-hint').textContent = client ? 'Leave the key empty to keep the current key.' : 'Leave the key empty to generate a secure key.';
-  field(form, 'scope').placeholder = 'app.' + domain;
+  const suffix = $('scope-suffix');
+  suffix.textContent = domain ? '.' + domain : '';
+  suffix.hidden = !domain;
+  const placeholder = field(form, 'scope');
+  placeholder.placeholder = domain ? 'app' : 'app.example.com';
+  if (domain) $('editor-hint').textContent += ' Enter the part before .' + domain + '.';
   field(form, 'scope').disabled = Boolean(client?.managedCount);
   field(form, 'descendants').disabled = Boolean(client?.managedCount);
   if (client?.managedCount) $('editor-hint').textContent += ' Delete managed resources before changing the scope.';
   if (client) {
     field(form, 'name').value = client.name;
-    field(form, 'scope').value = client.scope;
+    field(form, 'scope').value = scopeParts(client.scope, domain).prefix;
     field(form, 'descendants').checked = client.descendants;
     for (const field of form.querySelectorAll('[name=permissions]')) field.checked = client.permissions?.includes(field.value);
   }
@@ -398,7 +427,7 @@ function showEditor(client, domain) {
 submit($('client-form'), async form => {
   const path = state.editing ? '/clients/' + state.editing.id : '/clients';
   await api(path, state.editing ? 'PUT' : 'POST', {
-    name: form.get('name'), scope: form.get('scope') ?? state.editing.scope,
+    name: form.get('name'), scope: state.editing?.managedCount ? state.editing.scope : scopeHost(form, state.editingDomain),
     descendants: state.editing?.managedCount ? state.editing.descendants : form.has('descendants'),
     permissions: form.getAll('permissions'), key: form.get('key')
   });
