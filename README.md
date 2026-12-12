@@ -143,6 +143,14 @@ bash tests/docker/smoke.sh
 
 The Go suite uses a mock Cloudflare server. The Docker smoke test uses disposable containers and storage. Follow the [live acceptance guide](tests/live/README.md) for live API and Cloudflare checks before release.
 
+## Contributing
+
+Bug reports and focused changes are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md)
+first — it covers the pinned Go toolchain, the hermetic-test rule, the generated
+OpenAPI document, and the release/tag procedure. Report suspected
+vulnerabilities privately per [SECURITY.md](SECURITY.md), never in a public issue.
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Third-party components that ship in the release image are listed
+in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

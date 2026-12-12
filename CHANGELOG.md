@@ -7,6 +7,17 @@ All notable changes are documented here. This project follows
 
 ### Added
 
+- `CONTRIBUTING.md` (development commands, hermetic-test rule, generated
+  `openapi.json`, Dockerfile `COPY` gotcha, release procedure) and
+  `THIRD_PARTY_NOTICES.md` covering only the components shipped in the release
+  image (system SQLite, CA certificates, Debian base). No dependencies, no
+  vendored frontend assets.
+- Release workflow rewritten: prereleases (`-alpha.N`, `-beta.N`, `-rc.N`) now
+  publish versioned tags plus a channel tag and never move `latest`/`stable`;
+  stable tags additionally publish `X.Y`, `latest` and `stable`. Unsupported
+  tag shapes fail the job before publishing. The workflow now creates the
+  GitHub release (changelog body for stable, generated notes for prereleases),
+  and the gate also compiles the binary.
 - README quick start: a single copy-pasteable `docker-compose.yml` with the
   administrator credential inline, so a fresh deployment needs no `.env` file.
   A test asserts the documented example password passes startup validation.
