@@ -569,7 +569,18 @@ async function showClients() {
     list.replaceChildren(el('p', 'No clients yet.', 'card'));
     return;
   }
-  list.replaceChildren(...clients.map(client => clientCard(client, domain, expanded)));
+  const table = el('table', null, 'client-table');
+  const head = el('thead');
+  const headings = el('tr');
+  for (const label of ['Client', 'Permissions', 'API key', 'Actions']) headings.append(el('th', label));
+  head.append(headings);
+  const body = el('tbody');
+  const rows = clients.map(client => clientRows(client, domain, expanded)).flat();
+  body.append(...rows);
+  table.append(head, body);
+  const scroll = el('div', null, 'client-table-scroll');
+  scroll.append(table);
+  list.replaceChildren(scroll);
 }
 
 function detailPanel(id, label, load, open) {
@@ -587,13 +598,15 @@ function detailPanel(id, label, load, open) {
   return panel;
 }
 
-function clientCard(client, domain, expanded) {
+function clientRows(client, domain, expanded) {
   const endpoint = '/clients/' + client.id;
-  const card = el('article', null, 'card');
-  const head = el('div', null, 'client-head');
-  const title = el('div');
-  title.append(el('h2', client.name), badge(client.disabled ? 'Disabled' : 'Enabled', client.disabled ? 'attention' : 'good'));
-  const actions = el('div', null, 'actions');
+  const row = el('tr', null, 'client-row');
+  const name = el('td', null, 'client-name');
+  const title = el('div', null, 'client-title');
+  title.append(el('strong', client.name), badge(client.disabled ? 'Disabled' : 'Enabled', client.disabled ? 'attention' : 'good'));
+  name.append(title, el('span', client.scope, 'client-scope'),
+    el('small', client.descendants ? 'Includes descendants' : 'Exact hostname'));
+  const actions = el('div', null, 'actions client-actions');
   const remove = button(client.managedCount ? 'Delete client and resources' : 'Delete client', async () => {
     const data = await api(endpoint + '/resources');
     const managed = data.resources.filter(resource => resource.managed);
@@ -627,8 +640,9 @@ function clientCard(client, domain, expanded) {
       }), 'quiet'),
     remove
   );
-  head.append(title, actions);
-  const tags = el('div', null, 'tags');
+  const actionCell = el('td', null, 'client-actions-cell');
+  actionCell.append(actions);
+  const tags = el('td', null, 'tags');
   for (const permission of client.permissions || []) tags.append(el('span', labels[permission], 'tag'));
   if (!tags.childElementCount) tags.append(el('span', 'No permissions enabled', 'tag'));
   const resourcePanelID = 'resources-' + client.id;
@@ -638,12 +652,16 @@ function clientCard(client, domain, expanded) {
     remove.textContent = managed ? 'Delete client and resources' : 'Delete client';
   }, expanded.has(resourcePanelID));
   resources.dataset.resourceId = client.id;
-  card.append(
-    head, el('p', client.scope + ' · ' + (client.descendants ? 'Includes descendants' : 'Exact hostname'), 'client-info'), tags,
-    secretControls('API key', endpoint + '/key'), resources,
-    detailPanel(activityPanelID, 'Recent activity', body => showActivity(endpoint, body), expanded.has(activityPanelID))
-  );
-  return card;
+  const keyCell = el('td');
+  keyCell.append(secretControls('API key', endpoint + '/key'));
+  row.append(name, tags, keyCell, actionCell);
+  const details = el('tr', null, 'client-details');
+  const detailCell = el('td');
+  detailCell.colSpan = 4;
+  detailCell.append(resources,
+    detailPanel(activityPanelID, 'Recent activity', body => showActivity(endpoint, body), expanded.has(activityPanelID)));
+  details.append(detailCell);
+  return [row, details];
 }
 
 async function showResources(id, body) {
