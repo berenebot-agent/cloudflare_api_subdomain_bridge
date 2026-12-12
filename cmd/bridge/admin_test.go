@@ -300,6 +300,67 @@ func TestAdminConfigurationClientLifecycleAndRestore(t *testing.T) {
 	}
 }
 
+func TestAdminTimezoneSetting(t *testing.T) {
+	defer setTimezone("UTC")
+	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if upstreamSetup(w, r) {
+			return
+		}
+		w.WriteHeader(404)
+	})
+	a.login()
+	var got struct {
+		Settings settings `json:"settings"`
+	}
+	a.call("GET", "/settings", nil, 200, &got)
+	if got.Settings.Timezone != "UTC" {
+		t.Fatalf("default timezone = %q, want UTC", got.Settings.Timezone)
+	}
+	for _, name := range []string{"Mars/Olympus", "../etc/passwd", "Local", "not a zone"} {
+		a.call("PUT", "/settings/preferences", map[string]any{"interval": 0, "retention": 30, "timezone": name}, 400, nil)
+	}
+	a.call("PUT", "/settings/preferences", map[string]any{"interval": 0, "retention": 30, "timezone": "Asia/Tokyo"}, 200, nil)
+	if timezoneLocation().String() != "Asia/Tokyo" {
+		t.Fatalf("configured zone = %q, want Asia/Tokyo", timezoneLocation().String())
+	}
+	// Omitting timezone (older clients) must preserve the saved zone.
+	a.call("PUT", "/settings/preferences", map[string]int{"interval": 0, "retention": 7}, 200, nil)
+	a.call("GET", "/settings", nil, 200, &got)
+	if got.Settings.Timezone != "Asia/Tokyo" || got.Settings.Retention != 7 {
+		t.Fatalf("settings = %+v, want Asia/Tokyo retained with retention 7", got.Settings)
+	}
+	// The zone is persisted with the other settings and re-applied on load.
+	setTimezone("UTC")
+	restarted := &Server{cfg: Config{AdminUsername: "admin", AdminPassword: adminPassword}, store: a.s.store}
+	if err := restarted.loadAdmin(&a.s.admin.template); err != nil {
+		t.Fatal(err)
+	}
+	if restarted.admin.settings.Timezone != "Asia/Tokyo" || timezoneLocation().String() != "Asia/Tokyo" {
+		t.Fatalf("restored timezone = %q with configured %q, want Asia/Tokyo", restarted.admin.settings.Timezone, timezoneLocation().String())
+	}
+	// An explicitly empty timezone resets to UTC.
+	a.s = restarted
+	a.login()
+	a.call("PUT", "/settings/preferences", map[string]any{"interval": 0, "retention": 7, "timezone": ""}, 200, nil)
+	a.call("GET", "/settings", nil, 200, &got)
+	if got.Settings.Timezone != "UTC" || timezoneLocation().String() != "UTC" {
+		t.Fatalf("reset timezone = %q with configured %q, want UTC", got.Settings.Timezone, timezoneLocation().String())
+	}
+	// Log records are stamped in the configured zone.
+	setTimezone("Asia/Tokyo")
+	var buf strings.Builder
+	if _, err := (tzLogWriter{&buf}).Write([]byte("hello\n")); err != nil {
+		t.Fatal(err)
+	}
+	line := buf.String()
+	if !strings.HasSuffix(line, "hello\n") {
+		t.Fatalf("log line = %q, want configured-zone timestamp prefix plus record", line)
+	}
+	if _, err := time.ParseInLocation("2006/01/02 15:04:05", strings.TrimSpace(line[:19]), timezoneLocation()); err != nil {
+		t.Fatalf("log timestamp %q does not parse in the configured zone: %v", line[:19], err)
+	}
+}
+
 func TestAdminRefreshAndCleanupRetries(t *testing.T) {
 	name := "app.preview.example.com"
 	dns := DNSRecord{ID: "bridge-record", Name: name, Type: "A", Content: "192.0.2.4", TTL: 1}

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,6 +34,7 @@ type settings struct {
 	Cloudflare connection `json:"cloudflare"`
 	Interval   int        `json:"interval"`
 	Retention  int        `json:"retention"`
+	Timezone   string     `json:"timezone"`
 }
 
 type adminSession struct {
@@ -61,7 +63,7 @@ func token() string {
 
 func (s *Server) loadAdmin(base *Cloudflare) error {
 	s.admin = adminState{
-		settings: settings{Interval: 5, Retention: 30},
+		settings: settings{Interval: 5, Retention: 30, Timezone: "UTC"},
 		template: *base,
 		sessions: map[string]adminSession{},
 		attempts: map[string][]time.Time{},
@@ -75,6 +77,12 @@ func (s *Server) loadAdmin(base *Cloudflare) error {
 		if err := json.Unmarshal([]byte(rows[0][0]), &s.admin.settings); err != nil {
 			return errors.New("cannot read stored settings")
 		}
+	}
+	if s.admin.settings.Timezone == "" {
+		s.admin.settings.Timezone = "UTC"
+	} else if !validTimezone(s.admin.settings.Timezone) {
+		log.Printf("warning: stored timezone %q is not usable; falling back to UTC", s.admin.settings.Timezone)
+		s.admin.settings.Timezone = "UTC"
 	}
 	rows, err = s.store.read("SELECT data FROM clients ORDER BY rowid")
 	if err != nil {
@@ -98,7 +106,46 @@ func (s *Server) loadAdmin(base *Cloudflare) error {
 		}
 	}
 	s.applyConnection(s.admin.settings.Cloudflare)
+	setTimezone(s.admin.settings.Timezone)
 	return s.store.pruneActivity(s.admin.settings.Retention)
+}
+
+// validTimezone reports whether name is a usable IANA zone name. "Local" is
+// rejected: the setting must name an explicit zone so behaviour does not
+// silently depend on the container's /etc/localtime (absent on distroless).
+func validTimezone(name string) bool {
+	if name == "" || len(name) > 64 || strings.EqualFold(name, "Local") {
+		return false
+	}
+	for _, c := range name {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("/_-+.", c)) {
+			return false
+		}
+	}
+	_, err := time.LoadLocation(name)
+	return err == nil
+}
+
+// The configured zone lives behind an atomic pointer, never in
+// time.Local: server goroutines read time.Now() constantly, so swapping
+// the global Local at runtime would race with every reader. Log
+// timestamps (see tzLogWriter) and any explicit formatting read this
+// instead, which also makes a runtime change take effect immediately.
+var configuredLocation atomic.Pointer[time.Location]
+
+func setTimezone(name string) {
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		loc = time.UTC
+	}
+	configuredLocation.Store(loc)
+}
+
+func timezoneLocation() *time.Location {
+	if loc := configuredLocation.Load(); loc != nil {
+		return loc
+	}
+	return time.UTC
 }
 
 func (s *Server) cloudflare(token string) *Cloudflare {
@@ -450,15 +497,32 @@ func (s *Server) adminSettings(r *http.Request, action string) (any, error) {
 		s.admin.inventory.status.Connection = connectionLabel(warnings)
 		return map[string]any{"warnings": warnings}, nil
 	case "PUT /preferences":
-		var input struct{ Interval, Retention int }
+		var input struct {
+			Interval, Retention int
+			Timezone            *string
+		}
 		if err := decode(r, &input); err != nil {
 			return nil, err
 		}
 		if input.Interval < 0 || input.Interval > 10080 || !slices.Contains([]int{0, 1, 7, 30, 90, 365}, input.Retention) {
 			return nil, bad(400, "invalid refresh interval or retention period")
 		}
-		current.Interval, current.Retention = input.Interval, input.Retention
-		return nil, s.saveSettings(current, true)
+		timezone := current.Timezone
+		if input.Timezone != nil {
+			timezone = strings.TrimSpace(*input.Timezone)
+			if timezone == "" {
+				timezone = "UTC"
+			}
+			if !validTimezone(timezone) {
+				return nil, bad(400, "invalid timezone")
+			}
+		}
+		current.Interval, current.Retention, current.Timezone = input.Interval, input.Retention, timezone
+		if err := s.saveSettings(current, true); err != nil {
+			return nil, err
+		}
+		setTimezone(timezone)
+		return nil, nil
 	case "POST /refresh":
 		if s.cf == nil || s.admin.legacy {
 			return nil, bad(409, "configure Cloudflare before refreshing")

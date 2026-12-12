@@ -178,7 +178,20 @@ function badge(text, tone) {
 
 function displayDate(value) {
   if (!value || value.startsWith('0001-')) return 'Never';
-  return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const zone = state.settings?.timezone;
+  return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', ...(zone ? { timeZone: zone } : {}) });
+}
+
+function timezoneOptions(select) {
+  const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let zones;
+  try {
+    zones = Intl.supportedValuesOf('timeZone');
+  } catch {
+    zones = ['UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'Asia/Kolkata', 'Asia/Shanghai', 'Asia/Tokyo', 'Australia/Sydney', 'Pacific/Auckland'];
+  }
+  if (browser && !zones.includes(browser)) zones.push(browser);
+  select.replaceChildren(...zones.map(zone => new Option(zone === browser ? zone + ' (this browser)' : zone, zone)));
 }
 
 function bytes(size) {
@@ -212,6 +225,10 @@ async function readStatus(fill = false, statusOnly = false) {
     if (data.configured) $('saved-token').append(secretControls('Saved API token', '/settings/token'));
     field($('refresh-form'), 'interval').value = interval;
     field($('retention-form'), 'retention').value = retention;
+    const timezone = field($('timezone-form'), 'timezone');
+    const savedZone = data.settings.timezone || 'UTC';
+    if (![...timezone.options].some(option => option.value === savedZone)) timezone.add(new Option(savedZone, savedZone));
+    timezone.value = savedZone;
     $('connection-note').textContent = data.configured
       ? 'Leave the token field empty to keep the saved token.'
       : 'You can enter the account and zone details manually.';
@@ -303,14 +320,16 @@ $('test-connection').addEventListener('click', () => run($('test-connection'), a
   }
 }, $('connection-feedback')));
 
-async function savePreferences(interval, retention) {
-  await api('/settings/preferences', 'PUT', { interval, retention });
+async function savePreferences(interval, retention, timezone) {
+  await api('/settings/preferences', 'PUT', { interval, retention, timezone });
   await readStatus();
   message('Settings saved.');
 }
 
-submit($('refresh-form'), form => savePreferences(Number(form.get('interval')), state.settings.retention));
-submit($('retention-form'), form => savePreferences(state.settings.interval, Number(form.get('retention'))));
+timezoneOptions(field($('timezone-form'), 'timezone'));
+submit($('refresh-form'), form => savePreferences(Number(form.get('interval')), state.settings.retention, state.settings.timezone));
+submit($('retention-form'), form => savePreferences(state.settings.interval, Number(form.get('retention')), state.settings.timezone));
+submit($('timezone-form'), form => savePreferences(state.settings.interval, state.settings.retention, form.get('timezone')));
 $('refresh-now').addEventListener('click', () => run($('refresh-now'), async () => {
   await api('/settings/refresh', 'POST');
   await readStatus();

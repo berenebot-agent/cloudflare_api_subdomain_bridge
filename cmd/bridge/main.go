@@ -19,6 +19,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	// Embedded tzdata lets named zones (the admin timezone setting) resolve
+	// on images without system zoneinfo, such as distroless.
+	_ "time/tzdata"
 )
 
 type Server struct {
@@ -366,7 +370,27 @@ func ensureDataDir(dir, dbPath string) error {
 	return nil
 }
 
+// tzLogWriter prepends each log record with a timestamp in the configured
+// timezone. The stdlib logger emits one Write per record, so formatting
+// here replaces its Ldate|Ltime flags (disabled in main) and lets the
+// admin timezone setting drive log times without touching time.Local.
+type tzLogWriter struct{ w io.Writer }
+
+func (l tzLogWriter) Write(p []byte) (int, error) {
+	stamp := time.Now().In(timezoneLocation()).Format("2006/01/02 15:04:05 ")
+	if _, err := io.WriteString(l.w, stamp); err != nil {
+		return 0, err
+	}
+	n, err := l.w.Write(p)
+	if err != nil {
+		return 0, err
+	}
+	return n + len(stamp), nil
+}
+
 func main() {
+	log.SetOutput(tzLogWriter{os.Stderr})
+	log.SetFlags(0)
 	if len(os.Args) == 2 && os.Args[1] == "--healthcheck" {
 		port := os.Getenv("BRIDGE_PORT")
 		if port == "" {
