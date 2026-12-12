@@ -282,6 +282,9 @@ async function readStatus(fill = false, statusOnly = false) {
         ? 'Pick a zone from the dropdowns, or enter the IDs manually — either way works.'
         : 'Enter your API token, then discover your account and zone.';
     $('connection-choice').hidden = !data.configured && !state.discoveryRun;
+    // A configured bridge shows just its saved details: the discovery
+    // dropdowns only join in once the operator actually runs discovery.
+    if (!state.discoveryRun) $('discovery').hidden = true;
     syncDiscoveryChoice();
     syncConnectionRequired();
   }
@@ -342,8 +345,15 @@ function discoverConnection() {
 
 // The "or" divider only makes sense while both routes are on show: if
 // discovery found nothing, the manual panel stands alone without it.
+// Its wording adapts too — as the sole panel it holds the saved
+// connection, not a fallback for a failed discovery.
 function syncDiscoveryChoice() {
-  document.querySelector('.choice-or').hidden = $('discovery').hidden;
+  const both = !$('discovery').hidden;
+  document.querySelector('.choice-or').hidden = !both;
+  $('manual-title').textContent = both ? 'Enter the details manually' : 'Connection details';
+  $('manual-hint').textContent = both
+    ? 'Only needed if discovery can\'t see your zone. You can find these on the zone\'s overview page in the Cloudflare dashboard.'
+    : 'Edit these directly, or use Discover accounts and zones above to pick from your account instead.';
 }
 
 $('discover').addEventListener('click', discoverConnection);
@@ -377,6 +387,8 @@ async function saveConnection(form) {
   field(connectionForm, 'token').value = '';
   $('connection-choice').hidden = true;
   state.configured = true;
+  // Saving settles the choice: back to the single pre-filled details panel.
+  state.discoveryRun = false;
   await readStatus(true);
   if (saving) {
     // First save finishes the setup wizard: move on to the clients page.
