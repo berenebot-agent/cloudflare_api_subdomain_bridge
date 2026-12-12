@@ -80,7 +80,6 @@ function showLogin() {
   $('discovery').hidden = true;
   $('connection-feedback').replaceChildren();
   $('settings-error').textContent = '';
-  field($('client-form'), 'key').value = '';
   editor.close();
   confirmation.close();
   $('login').hidden = false;
@@ -456,8 +455,6 @@ for (const dialog of [editor, confirmation]) {
 confirmation.addEventListener('cancel', event => {
   if ($('confirm-action').disabled) event.preventDefault();
 });
-editor.addEventListener('close', () => { field($('client-form'), 'key').value = ''; });
-
 // Keep the locked zone suffix out of the box even when a full hostname is pasted.
 field($('client-form'), 'scope').addEventListener('input', event => {
   const input = event.target;
@@ -498,16 +495,14 @@ function showEditor(client, domain) {
   form.reset();
   $('editor-title').textContent = client ? 'Edit client' : 'Add client';
   $('editor-error').textContent = '';
-  $('editor-hint').textContent = client ? 'Leave the key empty to keep the current key.' : 'Leave the key empty to generate a secure key.';
   const suffix = $('scope-suffix');
   suffix.textContent = domain ? '.' + domain : '';
   suffix.hidden = !domain;
   const placeholder = field(form, 'scope');
   placeholder.placeholder = domain ? 'app' : 'app.example.com';
-  if (domain) $('editor-hint').textContent += ' Enter the part before .' + domain + '.';
   field(form, 'scope').disabled = Boolean(client?.managedCount);
   field(form, 'descendants').disabled = Boolean(client?.managedCount);
-  if (client?.managedCount) $('editor-hint').textContent += ' Delete managed resources before changing the scope.';
+  if (client?.managedCount) $('editor-hint').textContent = 'Delete managed resources before changing the scope.';
   if (client) {
     field(form, 'name').value = client.name;
     field(form, 'scope').value = scopeParts(client.scope, domain).prefix;
@@ -522,7 +517,7 @@ submit($('client-form'), async form => {
   await api(path, state.editing ? 'PUT' : 'POST', {
     name: form.get('name'), scope: state.editing?.managedCount ? state.editing.scope : scopeHost(form, state.editingDomain),
     descendants: state.editing?.managedCount ? state.editing.descendants : form.has('descendants'),
-    permissions: form.getAll('permissions'), key: form.get('key')
+    permissions: form.getAll('permissions')
   });
   editor.close();
   await showClients();

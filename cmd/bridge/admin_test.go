@@ -200,7 +200,7 @@ func TestAdminConfigurationClientLifecycleAndRestore(t *testing.T) {
 	a.call("POST", "/clients", clientInput("Child", "x.preview.example.com", nil), 409, nil)
 	duplicate := clientInput("Other", "other.example.com", nil)
 	duplicate["key"] = c.Key
-	a.call("POST", "/clients", duplicate, 409, nil)
+	a.call("POST", "/clients", duplicate, 400, nil)
 	duplicate["key"] = strings.Repeat("abcDEF1234", 3)
 	a.call("POST", "/clients", duplicate, 400, nil)
 	if w := req(a.s, "GET", "/api/v1/dns", c.Key, ""); w.Code != 403 {
