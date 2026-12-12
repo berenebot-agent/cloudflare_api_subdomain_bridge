@@ -42,6 +42,11 @@ All notable changes are documented here. This project follows
 
 ### Changed
 
+- Repository layout: all Go sources, the embedded assets (`openapi.json`,
+  `docs.html`) and the `admin/` UI now live under `cmd/bridge/`, leaving the
+  repo root for build files and docs. Still a single `package main`; only the
+  paths moved, not the code. Dockerfile, `make_spec.py`, `.gitignore` and the
+  build wrapper's documented command were updated to match.
 - OpenAPI document version aligned to `0.1.0-alpha` (was `1.0.0-alpha`) and
   regenerated with `make_spec.py`.
 

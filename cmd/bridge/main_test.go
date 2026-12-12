@@ -1441,7 +1441,7 @@ func TestStoreFilePermissions(t *testing.T) {
 // short and placeholder-looking passwords, so the documented example must
 // actually boot the bridge.
 func TestReadmeQuickStartPasswordAccepted(t *testing.T) {
-	readme, e := os.ReadFile("README.md")
+	readme, e := os.ReadFile("../../README.md")
 	if e != nil {
 		t.Fatal(e)
 	}

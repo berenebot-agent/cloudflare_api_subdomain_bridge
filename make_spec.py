@@ -146,4 +146,4 @@ spec = {
     'components': {'securitySchemes': {'bearerAuth': {'type': 'http', 'scheme': 'bearer', 'bearerFormat': 'API key'}}},
     'paths': P,
 }
-Path(__file__).with_name('openapi.json').write_text(json.dumps(spec, indent=2) + '\n')
+(Path(__file__).parent / 'cmd' / 'bridge' / 'openapi.json').write_text(json.dumps(spec, indent=2) + '\n')
