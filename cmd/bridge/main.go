@@ -115,7 +115,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (r.URL.Path == "/docs" || r.URL.Path == "/") && r.Method == "GET" {
-		serveDocs(w)
+		serveDocs(w, s.cfg.AdminListen == "")
 		return
 	}
 	if !strings.HasPrefix(r.URL.Path, "/api/v1/") {

@@ -5,6 +5,15 @@ All notable changes are documented here. This project follows
 
 ## [Unreleased]
 
+### Added
+
+- The API reference served at `/` and `/docs` now shows an **Administrator
+  sign-in** button linking to `/admin`, so a human who opens the bare bridge
+  URL finds the login without knowing the path. The button is hidden when a
+  dedicated `BRIDGE_ADMIN_PORT` is configured, because the API listener
+  rejects every `/admin` route in that mode. API clients still receive the
+  documentation page unchanged.
+
 ### Fixed
 
 - A fresh checkout with a Docker-created (root-owned) `./data` bind mount no

@@ -698,6 +698,20 @@ func TestDocsAndAuth(t *testing.T) {
 			t.Errorf("doc endpoint %s not available: %d", p, w.Code)
 		}
 	}
+	// A bare / is the documentation entry point, not the admin UI.
+	if w := req(s, "GET", "/", "", ""); w.Code != http.StatusOK {
+		t.Fatalf("GET / not served: %d", w.Code)
+	}
+	// The admin link is only live when /admin is on this same listener; with a
+	// dedicated admin port the API listener would link to a 404.
+	if body := req(s, "GET", "/", "", "").Body.String(); !strings.Contains(body, `id="admin-link" href="/admin">`) {
+		t.Fatal("admin sign-in link missing from docs")
+	}
+	s.cfg.AdminListen = "0.0.0.0:8081"
+	if body := req(s, "GET", "/", "", "").Body.String(); !strings.Contains(body, `id="admin-link" href="/admin" hidden`) {
+		t.Fatal("docs link to /admin on a listener that rejects it")
+	}
+	s.cfg.AdminListen = ""
 	w := req(s, "GET", "/api/v1/me", "", "")
 	if w.Code != 401 {
 		t.Fatal("unauthenticated API access")

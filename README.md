@@ -30,7 +30,7 @@ This is a V1 alpha. Live Cloudflare acceptance on a disposable zone, independent
 
    The container starts as root for one step: it takes ownership of `data/` (which Docker may have created as root) and tightens it to `0700`, then drops to UID 10001 before the bridge starts. The bridge itself never runs as root. Building from a clone instead of the published image? Replace the `image:` line with `build: .` and run `docker compose up -d --build`.
 
-3. Open [the administration interface](http://127.0.0.1:8080/admin) and sign in. A fresh instance opens Settings without requiring Cloudflare access to start.
+3. Open [the administration interface](http://127.0.0.1:8080/admin) and sign in — the API reference at the bare URL has an **Administrator sign-in** button that goes there. A fresh instance opens Settings without requiring Cloudflare access to start.
 
 ### First steps
 
@@ -48,7 +48,7 @@ The quick start above is the whole configuration: the administrator credential i
 
 ### Listeners
 
-The API defaults to port 8080. The example above publishes it on host loopback. With no separate admin port, `/admin` is on that listener. For a dedicated listener, set `BRIDGE_ADMIN_PORT=8081` and add the bundled override.
+The API defaults to port 8080. The example above publishes it on host loopback. With no separate admin port, `/admin` is on that listener and the docs page at `/` links to it. For a dedicated listener, set `BRIDGE_ADMIN_PORT=8081` and add the bundled override.
 
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.admin.yml up -d
