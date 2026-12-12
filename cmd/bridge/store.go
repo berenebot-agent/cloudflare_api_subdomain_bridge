@@ -28,7 +28,24 @@ type Resource struct {
 	Details string `json:"details,omitempty"`
 }
 
+// StoreOptions tunes how the SQLite handle is opened. The zero value is the
+// production behaviour: full durability (synchronous=FULL via WAL).
+//
+// UnsafeFastWrite exists only for the test suite. Every test builds a fresh
+// database in a t.TempDir(), and each schema creation fsyncs — over an
+// overlay filesystem that costs ~60 ms per test, which dominated the suite's
+// wall clock. Setting it drops `synchronous` to OFF so no fsync is issued on
+// commit. It is never set by the running bridge: a crash could lose the
+// ownership ledger, which is the same reason it is spelled "Unsafe".
+type StoreOptions struct {
+	UnsafeFastWrite bool
+}
+
 func OpenStore(path string) (*Store, error) {
+	return OpenStoreWith(path, StoreOptions{})
+}
+
+func OpenStoreWith(path string, opts StoreOptions) (*Store, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0600)
 	if err != nil {
 		return nil, err
@@ -57,9 +74,13 @@ func OpenStore(path string) (*Store, error) {
 		return nil, errors.New(msg)
 	}
 	s := &Store{db: db, path: path}
-	if err := s.exec(`
-		PRAGMA busy_timeout=5000;
-		PRAGMA journal_mode=WAL;
+	pragma := `PRAGMA busy_timeout=5000;
+		PRAGMA journal_mode=WAL;`
+	if opts.UnsafeFastWrite {
+		pragma += `
+		PRAGMA synchronous=OFF;`
+	}
+	if err := s.exec(pragma + `
 		CREATE TABLE IF NOT EXISTS resources(owner TEXT NOT NULL,kind TEXT NOT NULL,id TEXT PRIMARY KEY,name TEXT NOT NULL,details TEXT NOT NULL DEFAULT '');
 		CREATE INDEX IF NOT EXISTS resources_owner_kind ON resources(owner,kind);
 		CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY,ts TEXT NOT NULL DEFAULT (datetime('now')),owner TEXT NOT NULL,operation TEXT NOT NULL,resource TEXT NOT NULL,status INTEGER NOT NULL);

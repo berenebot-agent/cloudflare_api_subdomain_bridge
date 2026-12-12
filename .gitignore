@@ -6,3 +6,4 @@
 /bridge
 /cmd/bridge/bridge
 __pycache__/
+/.test-artifacts/

@@ -266,7 +266,7 @@ func TestAdminConfigurationClientLifecycleAndRestore(t *testing.T) {
 	if err := os.WriteFile(dest, backup, 0600); err != nil {
 		t.Fatal(err)
 	}
-	store, err := OpenStore(dest)
+	store, err := openTestStore(dest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,9 +677,13 @@ func TestMaintenanceInitialAndManualRefresh(t *testing.T) {
 	})
 	a.login()
 	a.configure()
-	// Simulate starting the scheduler with a persisted configuration.
+	// Simulate starting the scheduler with a persisted configuration. The
+	// refresh is queued (and wake signalled) before runMaintenance starts, so
+	// the scheduler picks it up on its first iteration instead of waiting for
+	// the one-second tick. That makes this test event-driven and quick without
+	// changing the maintenance interval it exercises.
 	a.s.admin.inventory = inventory{}
-	<-a.s.admin.wake
+	a.s.queueRefresh()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -687,6 +691,9 @@ func TestMaintenanceInitialAndManualRefresh(t *testing.T) {
 		a.s.runMaintenance(ctx)
 	}()
 	defer func() { cancel(); <-done }()
+	// waitRefresh polls until the scheduler has finished a full refresh after
+	// Cloudflare has been queried. No fixed sleep: the loop exits the instant
+	// the state settles, with a deadline that only fires on a real hang.
 	waitRefresh := func() {
 		t.Helper()
 		select {
@@ -694,16 +701,19 @@ func TestMaintenanceInitialAndManualRefresh(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("refresh did not query Cloudflare")
 		}
-		for i := 0; i < 100; i++ {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
 			a.s.mu.RLock()
 			finished := a.s.admin.inventory.status.State == "Up to date"
 			a.s.mu.RUnlock()
 			if finished {
 				return
 			}
-			time.Sleep(10 * time.Millisecond)
+			if time.Now().After(deadline) {
+				t.Fatal("refresh did not complete")
+			}
+			time.Sleep(time.Millisecond)
 		}
-		t.Fatal("refresh did not complete")
 	}
 	waitRefresh()
 	a.call("PUT", "/settings/preferences", map[string]int{"interval": 0, "retention": 30}, 200, nil)

@@ -34,6 +34,12 @@ pinned container through the wrapper:
 ./cloudflare-go.sh build -o bridge ./cmd/bridge
 ```
 
+`scripts/test.sh` runs the same containerised toolchain and adds host-aware
+sizing, an always-on full log plus a one-line summary, run metadata and an
+append-only ledger; `scripts/test.sh -run TestDNS` is the fast local loop. The
+baseline and the reasoning behind the suite's shape live in
+[docs/testing-performance.md](docs/testing-performance.md).
+
 Formatting is a CI gate. Before pushing, confirm it is clean — a clean run
 prints nothing:
 

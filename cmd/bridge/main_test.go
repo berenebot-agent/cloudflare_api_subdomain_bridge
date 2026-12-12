@@ -19,7 +19,7 @@ var clients = []Client{
 func newServer(t *testing.T, upstream http.HandlerFunc) (*Server, *httptest.Server) {
 	t.Helper()
 	dir := t.TempDir()
-	db, e := OpenStore(filepath.Join(dir, "bridge.db"))
+	db, e := openTestStore(filepath.Join(dir, "bridge.db"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -28,6 +28,15 @@ func newServer(t *testing.T, upstream http.HandlerFunc) (*Server, *httptest.Serv
 	t.Cleanup(up.Close)
 	s := &Server{cfg: Config{ZoneID: "zone", AccountID: "account", ZoneName: "example.com", Clients: clients}, cf: &Cloudflare{Base: up.URL, Token: "fake-upstream"}, store: db}
 	return s, up
+}
+
+// openTestStore opens a throwaway database in the suite's fast mode. Every
+// test gets its own t.TempDir() database, and synchronous=OFF only skips
+// fsync on commit; the data is still written and readable in-process exactly
+// as production would see it. Production uses OpenStore, which keeps full
+// durability. See docs/testing-performance.md.
+func openTestStore(path string) (*Store, error) {
+	return OpenStoreWith(path, StoreOptions{UnsafeFastWrite: true})
 }
 func req(s *Server, method, path, token, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -147,7 +156,7 @@ func TestDNSPriorityZeroAndProxiedFalseSerialized(t *testing.T) {
 }
 
 func TestStorePutAllAtomic(t *testing.T) {
-	s, e := OpenStore(filepath.Join(t.TempDir(), "db.sqlite"))
+	s, e := openTestStore(filepath.Join(t.TempDir(), "db.sqlite"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -168,7 +177,7 @@ func TestStorePutAllAtomic(t *testing.T) {
 }
 
 func TestStoreGetFailsClosedOnError(t *testing.T) {
-	s, e := OpenStore(filepath.Join(t.TempDir(), "db.sqlite"))
+	s, e := openTestStore(filepath.Join(t.TempDir(), "db.sqlite"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -723,7 +732,7 @@ func TestDocsAndAuth(t *testing.T) {
 }
 func TestStorePersistentOwnership(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
-	s, e := OpenStore(path)
+	s, e := openTestStore(path)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -731,7 +740,7 @@ func TestStorePersistentOwnership(t *testing.T) {
 		t.Fatal(e)
 	}
 	s.Close()
-	s, e = OpenStore(path)
+	s, e = openTestStore(path)
 	if e != nil {
 		t.Fatal(e)
 	}

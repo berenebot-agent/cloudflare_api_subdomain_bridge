@@ -5,6 +5,18 @@ All notable changes are documented here. This project follows
 
 ## [Unreleased]
 
+### Changed
+
+- The offline test suite runs roughly **4–5× faster** (in-container ~6.6 s →
+  ~1.1 s; wall clock through the Docker wrapper ~9 s → ~2.3 s) with the same
+  tests and assertions. The dominant cost was a per-test SQLite fsync when each
+  throwaway `t.TempDir()` database was created; tests now open that database
+  with `synchronous=OFF` (production keeps full durability), and the one
+  maintenance-scheduler test waits on the real wake signal instead of a fixed
+  one-second tick. `scripts/test.sh` adds host-aware sizing, an always-on full
+  log plus a one-line summary, run metadata and an append-only ledger. See
+  [docs/testing-performance.md](docs/testing-performance.md).
+
 ### Added
 
 - The API reference served at `/` and `/docs` now shows an **Administrator
