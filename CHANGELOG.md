@@ -7,6 +7,9 @@ All notable changes are documented here. This project follows
 
 ### Added
 
+- README quick start: a single copy-pasteable `docker-compose.yml` with the
+  administrator credential inline, so a fresh deployment needs no `.env` file.
+  A test asserts the documented example password passes startup validation.
 - Opt-in live acceptance harness in `tests/live/` (never runs in CI) and a
   clean-install Docker smoke test in `tests/docker/smoke.sh`.
 - CI workflow running gofmt, vet, tests, and race tests on pushes and pull

@@ -1436,3 +1436,27 @@ func TestStoreFilePermissions(t *testing.T) {
 		t.Fatalf("database mode = %o, want 600", info.Mode().Perm())
 	}
 }
+
+// The README quick start shows a copy-pasteable compose file. Startup rejects
+// short and placeholder-looking passwords, so the documented example must
+// actually boot the bridge.
+func TestReadmeQuickStartPasswordAccepted(t *testing.T) {
+	readme, e := os.ReadFile("README.md")
+	if e != nil {
+		t.Fatal(e)
+	}
+	const marker = "BRIDGE_ADMIN_PASSWORD:"
+	for _, line := range strings.Split(string(readme), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, marker) {
+			continue
+		}
+		password := strings.TrimSpace(strings.TrimPrefix(line, marker))
+		cfg, e := LoadConfigFrom([]string{"BRIDGE_ADMIN_USERNAME=admin", "BRIDGE_ADMIN_PASSWORD=" + password})
+		if e != nil || cfg.AdminPassword != password {
+			t.Fatalf("README quick start password %q is rejected: %v", password, e)
+		}
+		return
+	}
+	t.Fatal("README quick start has no BRIDGE_ADMIN_PASSWORD")
+}
