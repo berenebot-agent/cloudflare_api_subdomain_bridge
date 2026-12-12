@@ -57,14 +57,25 @@
               <button type="button" id="discover">Discover accounts and zones</button>
             </div>
             <p id="connection-note" class="hint">Enter your API token, then discover your account and zone.</p>
-            <div class="field-grid" id="discovery" hidden>
-              <label>Account <select id="accounts"></select></label>
-              <label>Zone <select id="zones"></select></label>
-            </div>
-            <div class="field-grid identity" id="connection-details" hidden>
-              <label>Account ID <input name="account" autocomplete="off" spellcheck="false" required></label>
-              <label>Zone ID <input name="zone" autocomplete="off" spellcheck="false" required></label>
-              <label>Zone name <input name="domain" placeholder="example.com" autocomplete="off" spellcheck="false" required></label>
+            <div class="connection-choice" id="connection-choice" hidden>
+              <section class="choice-panel" id="discovery" aria-labelledby="discovery-title">
+                <h3 id="discovery-title">Pick from your account</h3>
+                <p class="hint">The easiest option — choose a zone and we fill in the details for you.</p>
+                <div class="field-grid">
+                  <label>Account <select id="accounts"></select></label>
+                  <label>Zone <select id="zones"></select></label>
+                </div>
+              </section>
+              <div class="choice-or" role="separator" aria-label="or"><span>or</span></div>
+              <section class="choice-panel" id="connection-details" aria-labelledby="manual-title">
+                <h3 id="manual-title">Enter the details manually</h3>
+                <p class="hint">Only needed if discovery can't see your zone. You can find these on the zone's overview page in the Cloudflare dashboard.</p>
+                <div class="field-grid identity">
+                  <label>Account ID <input name="account" autocomplete="off" spellcheck="false" required></label>
+                  <label>Zone ID <input name="zone" autocomplete="off" spellcheck="false" required></label>
+                  <label>Zone name <input name="domain" placeholder="example.com" autocomplete="off" spellcheck="false" required></label>
+                </div>
+              </section>
             </div>
             <div id="connection-feedback" role="status" class="hint"></div>
             <div class="actions" id="test-connection-actions" hidden>

@@ -76,7 +76,7 @@ function showLogin() {
   $('saved-token').replaceChildren();
   settingsForm.reset();
   state.discoveryRun = false;
-  $('connection-details').hidden = true;
+  $('connection-choice').hidden = true;
   $('discovery').hidden = true;
   $('connection-feedback').replaceChildren();
   $('settings-error').textContent = '';
@@ -277,9 +277,10 @@ async function readStatus(fill = false, statusOnly = false) {
     $('connection-note').textContent = data.configured
       ? 'Leave the token field empty to keep the saved token.'
       : state.discoveryRun
-        ? 'Select an account and zone, or enter their details manually.'
+        ? 'Pick a zone from the dropdowns, or enter the IDs manually — either way works.'
         : 'Enter your API token, then discover your account and zone.';
-    $('connection-details').hidden = !data.configured && !state.discoveryRun;
+    $('connection-choice').hidden = !data.configured && !state.discoveryRun;
+    syncDiscoveryChoice();
     syncConnectionRequired();
   }
   if (data.settings) detectTimezone(fill && Boolean(data.settings.timezoneSet));
@@ -318,8 +319,8 @@ function discoverConnection() {
     const { accounts, zones, warnings } = await api('/settings/discover', 'POST', { token });
     if (token !== field(connectionForm, 'token').value.trim()) return;
     state.discoveryRun = true;
-    $('connection-details').hidden = false;
-    $('connection-note').textContent = 'Select an account and zone, or enter their details manually.';
+    $('connection-choice').hidden = false;
+    $('connection-note').textContent = 'Pick a zone from the dropdowns, or enter the IDs manually — either way works.';
     syncConnectionRequired();
     state.zones = zones || [];
     const list = accounts || [];
@@ -332,8 +333,15 @@ function discoverConnection() {
       $('zones').dispatchEvent(new Event('change'));
     }
     $('discovery').hidden = !list.length && !state.zones.length;
+    syncDiscoveryChoice();
     discoveryFeedback({ warnings }, 'Discovery complete.');
   }, $('connection-feedback'));
+}
+
+// The "or" divider only makes sense while both routes are on show: if
+// discovery found nothing, the manual panel stands alone without it.
+function syncDiscoveryChoice() {
+  document.querySelector('.choice-or').hidden = $('discovery').hidden;
 }
 
 $('discover').addEventListener('click', discoverConnection);
@@ -365,7 +373,7 @@ async function saveConnection(form) {
     token: form.get('token'), account: form.get('account'), zone: form.get('zone'), domain: form.get('domain')
   });
   field(connectionForm, 'token').value = '';
-  $('discovery').hidden = true;
+  $('connection-choice').hidden = true;
   state.configured = true;
   await readStatus(true);
   if (saving) {
@@ -381,7 +389,7 @@ async function saveConnection(form) {
 
 submit(settingsForm, async form => {
   const dirty = connectionStarted();
-  if (dirty && $('connection-details').hidden) {
+  if (dirty && $('connection-choice').hidden) {
     $('settings-error').textContent = 'Discover your Cloudflare account and zone before saving the connection.';
     $('discover').focus();
     return;
@@ -415,7 +423,7 @@ function connectionStarted() {
 }
 
 function syncConnectionRequired() {
-  const required = connectionStarted() && !$('connection-details').hidden;
+  const required = connectionStarted() && !$('connection-choice').hidden;
   for (const key of ['account', 'zone', 'domain']) field(settingsForm, key).required = required;
 }
 
