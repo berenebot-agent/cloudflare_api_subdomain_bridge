@@ -22,15 +22,13 @@ This is a V1 alpha. Live Cloudflare acceptance on a disposable zone, independent
          - ./data:/data
    ```
 
-2. Prepare the bind mount. The container runs as UID 10001 and tightens the directory to owner-only on startup, so it must own `data/`.
+2. Start it.
 
    ```sh
-   mkdir -p data
-   sudo chown 10001:10001 data
    docker compose up -d
    ```
 
-   Building from a clone instead of the published image? Replace the `image:` line with `build: .` and run `docker compose up -d --build`.
+   The container starts as root for one step: it takes ownership of `data/` (which Docker may have created as root) and tightens it to `0700`, then drops to UID 10001 before the bridge starts. The bridge itself never runs as root. Building from a clone instead of the published image? Replace the `image:` line with `build: .` and run `docker compose up -d --build`.
 
 3. Open [the administration interface](http://127.0.0.1:8080/admin) and sign in. A fresh instance opens Settings without requiring Cloudflare access to start.
 
@@ -120,7 +118,7 @@ sudo chmod 600 bridge-backup.tgz
 docker compose start
 ```
 
-To restore, stop the bridge, preserve the current data directory separately, and restore the archive into the deployment directory. Ensure `data/` is owned by UID/GID 10001 with mode 0700 before starting. Clients, keys, Cloudflare connection and resource ownership are restored together. Activity and the ledger reflect the backup point; live Cloudflare may have changed since then.
+To restore, stop the bridge, preserve the current data directory separately, and restore the archive into the deployment directory. The next start re-claims `data/` (UID/GID 10001, mode 0700) automatically, as long as the container is allowed to start as root. Clients, keys, Cloudflare connection and resource ownership are restored together. Activity and the ledger reflect the backup point; live Cloudflare may have changed since then.
 
 ### Earlier ownership ledger
 

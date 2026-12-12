@@ -16,8 +16,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	// Embedded tzdata lets named zones (the admin timezone setting) resolve
@@ -333,6 +335,81 @@ func parsed[T any](raw json.RawMessage) (T, error) {
 	return v, e
 }
 
+// adoptDataDir hands the data directory to the unprivileged runtime UID. The
+// image starts as root only so a bind mount Docker created as root-owned can
+// be claimed; runEntrypoint then drops privileges. Ownership and the owner-only
+// mode are the goal, but they are a means, not a requirement: a filesystem that
+// rejects the chown or chmod (user-namespace remap, read-only mount) only
+// warns, leaving the actionable message from ensureDataDir.
+func adoptDataDir(dir string, uid, gid int) error {
+	if _, e := os.Stat(dir); os.IsNotExist(e) {
+		return nil
+	} else if e != nil {
+		return e
+	}
+	if e := os.Chown(dir, uid, gid); e != nil {
+		log.Printf("warning: cannot chown %s to %d:%d: %v", dir, uid, gid, e)
+	}
+	if _, e := os.Stat(dir); e == nil {
+		if e := os.Chmod(dir, 0700); e != nil {
+			log.Printf("warning: cannot restrict %s to owner-only: %v", dir, e)
+		}
+	}
+	return nil
+}
+
+// dropPrivileges switches to uid:gid permanently and verifies the change took
+// effect: without CAP_SETUID/SETGID (the common cap_drop: [ALL]) the syscalls
+// fail, and a partial drop must never leave the bridge running as root.
+func dropPrivileges(uid, gid int) error {
+	if os.Geteuid() != 0 || uid == 0 {
+		return nil
+	}
+	e := syscall.Setgroups([]int{gid})
+	if e == nil {
+		e = syscall.Setgid(gid)
+	}
+	if e == nil {
+		e = syscall.Setuid(uid)
+	}
+	if e == nil && os.Geteuid() != uid {
+		e = fmt.Errorf("setuid(%d) had no effect", uid)
+	}
+	if e != nil {
+		return fmt.Errorf("cannot drop privileges to %d:%d: %v (the container needs CAP_SETUID and CAP_SETGID while it starts)", uid, gid, e)
+	}
+	return nil
+}
+
+// runEntrypoint is the container start path: claim the data directory, drop
+// to the runtime user, then exec the bridge as that user. Only the first step
+// can need root, so a data directory already owned by the runtime user (docker
+// run --user) starts with no privilege at all.
+func runEntrypoint() error {
+	uid, gid := 10001, 10001
+	if v, e := strconv.Atoi(os.Getenv("BRIDGE_UID")); e == nil && v > 0 {
+		uid = v
+	}
+	if v, e := strconv.Atoi(os.Getenv("BRIDGE_GID")); e == nil && v > 0 {
+		gid = v
+	}
+	dir := os.Getenv("BRIDGE_DATA_DIR")
+	if dir == "" {
+		dir = "/data"
+	}
+	if e := adoptDataDir(dir, uid, gid); e != nil {
+		return fmt.Errorf("cannot prepare data directory %s: %v", dir, e)
+	}
+	if e := dropPrivileges(uid, gid); e != nil {
+		return e
+	}
+	self, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	return syscall.Exec(self, []string{self}, os.Environ())
+}
+
 // ensureDataDir creates the data directory if it is missing. Permission
 // tightening and the SQLite journal files are applied to what the process
 // can own; a directory the operator prepared (bind mount, restore) is used
@@ -391,6 +468,12 @@ func (l tzLogWriter) Write(p []byte) (int, error) {
 func main() {
 	log.SetOutput(tzLogWriter{os.Stderr})
 	log.SetFlags(0)
+	if len(os.Args) == 2 && os.Args[1] == "--entrypoint" {
+		if e := runEntrypoint(); e != nil {
+			log.Fatal(e)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--healthcheck" {
 		port := os.Getenv("BRIDGE_PORT")
 		if port == "" {

@@ -5,6 +5,18 @@ All notable changes are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A fresh checkout with a Docker-created (root-owned) `./data` bind mount no
+  longer restart-loops on `cannot write to data directory /data`. The image
+  entrypoint starts as root, takes ownership of the data directory and
+  tightens it to `0700`, then drops to UID/GID 10001 with `setuid` and execs
+  the bridge, so the bridge process still never runs as root. The entrypoint
+  needs `CAP_SETUID` and `CAP_SETGID` on top of `cap_drop: [ALL]`; the shipped
+  compose file adds exactly those two, and a missing capability is reported
+  instead of silently leaving the bridge running as root. The no-argument
+  `sudo chown 10001:10001 data` step is gone from the quick start.
+
 ### Added
 
 - Admin timezone setting: an IANA zone (default UTC) chosen in Settings,

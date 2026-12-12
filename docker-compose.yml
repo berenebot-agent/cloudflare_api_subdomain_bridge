@@ -19,8 +19,17 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    # The entrypoint starts as root, takes ownership of the data directory and
+    # drops to UID 10001. These few capabilities are dropped again before the
+    # bridge itself starts and only matter while it claims ./data.
     cap_drop:
       - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
     security_opt:
       - no-new-privileges:true
     healthcheck:

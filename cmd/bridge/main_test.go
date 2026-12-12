@@ -1482,6 +1482,53 @@ func TestEnsureDataDir(t *testing.T) {
 	}
 }
 
+// The container entrypoint claims the data directory before dropping to the
+// unprivileged runtime user, so a bind mount Docker created root-owned still
+// starts. A chown or chmod the filesystem rejects is a warning, not a refusal
+// to boot: the process may lack CHOWN/FOWNER, or a user-namespace remap may
+// make even root unable to change ownership.
+func TestAdoptDataDir(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "absent")
+	if e := adoptDataDir(missing, 10001, 10001); e != nil {
+		t.Fatalf("absent directory: %v", e)
+	}
+	if _, e := os.Stat(missing); !os.IsNotExist(e) {
+		t.Fatal("entrypoint created the data directory; startup owns that")
+	}
+
+	// The entrypoint's own user stands in for 10001: under rootless or
+	// user-namespaced Docker root cannot chown to an unmapped UID, and the
+	// point here is that the mode is tightened, not that chown succeeds.
+	dir := filepath.Join(root, "data")
+	if e := os.Mkdir(dir, 0755); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Chmod(dir, 0755); e != nil {
+		t.Fatal(e)
+	}
+	if e := adoptDataDir(dir, os.Getuid(), os.Getgid()); e != nil {
+		t.Fatalf("denied chown must only warn: %v", e)
+	}
+	info, e := os.Stat(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if perm := info.Mode().Perm(); perm != 0700 {
+		t.Fatalf("mode = %o, want 700", perm)
+	}
+	// Already owner-only: nothing to tighten, and no error.
+	if e := adoptDataDir(dir, os.Getuid(), os.Getgid()); e != nil {
+		t.Fatal(e)
+	}
+	if info, e := os.Stat(dir); e != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("second pass changed mode: %v %v", info, e)
+	}
+	if e := dropPrivileges(os.Getuid(), os.Getgid()); e != nil {
+		t.Fatalf("dropPrivileges to the current user must be a no-op: %v", e)
+	}
+}
+
 // The README quick start shows a copy-pasteable compose file. Startup rejects
 // short and placeholder-looking passwords, so the documented example must
 // actually boot the bridge.
