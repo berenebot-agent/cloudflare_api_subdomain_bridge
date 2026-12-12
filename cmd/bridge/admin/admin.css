@@ -140,6 +140,12 @@ dd { margin: 0; text-align: right; }
 dialog { width: min(560px, calc(100% - 1.5rem)); color: var(--ink); }
 dialog::backdrop { background: #142622a8; }
 dialog .actions { margin-top: .3rem; }
+#key-reveal-value {
+  width: 100%; min-height: 35px; margin-bottom: .6rem;
+  font: .88rem/1.25 ui-monospace, monospace; overflow-wrap: anywhere;
+}
+#key-reveal-text { margin-bottom: .6rem; }
+#key-reveal-status { margin-bottom: .6rem; }
 #confirm-list { max-height: 35vh; overflow-y: auto; padding-left: 1.2rem; overflow-wrap: anywhere; }
 #confirm-text, #confirm-error { margin-bottom: .8rem; }
 fieldset { border: 1px solid var(--line); border-radius: 5px; display: flex; gap: .6rem 1rem; flex-wrap: wrap; margin: 0; }

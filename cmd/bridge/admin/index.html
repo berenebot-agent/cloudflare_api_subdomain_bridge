@@ -149,6 +149,17 @@
     </form>
   </dialog>
 
+  <dialog id="key-reveal" aria-labelledby="key-reveal-title">
+    <h2 id="key-reveal-title">API key</h2>
+    <p id="key-reveal-text" class="hint"></p>
+    <label>API key <input id="key-reveal-value" type="text" readonly autocomplete="off" spellcheck="false" aria-label="API key"></label>
+    <p role="status" id="key-reveal-status" class="hint"></p>
+    <div class="actions">
+      <button type="button" class="primary" id="key-reveal-copy">Copy key</button>
+      <button type="button" data-close id="key-reveal-done" autofocus>Done</button>
+    </div>
+  </dialog>
+
   <dialog id="confirmation" aria-labelledby="confirm-title">
     <h2 id="confirm-title"></h2>
     <p id="confirm-text"></p>

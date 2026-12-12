@@ -7,6 +7,7 @@ const services = { dns: 'DNS', worker: 'Workers', worker_route: 'Workers', tunne
 const resourceKinds = { dns: 'DNS record', worker: 'Worker', worker_route: 'Route', tunnel: 'Tunnel', tunnel_host: 'Hostname', tunnel_dns: 'Tunnel DNS', email_rule: 'Email rule' };
 const state = { csrf: '', settings: null, configured: false, discoveryRun: false, editing: null, editingDomain: '', zones: [], timezoneDetected: false };
 const editor = $('editor');
+const keyReveal = $('key-reveal');
 const confirmation = $('confirmation');
 const settingsForm = $('settings-form');
 const connectionForm = settingsForm;
@@ -81,6 +82,7 @@ function showLogin() {
   $('connection-feedback').replaceChildren();
   $('settings-error').textContent = '';
   editor.close();
+  keyReveal.close();
   confirmation.close();
   $('login').hidden = false;
   field($('login-form'), 'username').focus();
@@ -457,7 +459,28 @@ function confirmAction(title, description, label, action, resources = []) {
   confirmation.showModal();
 }
 
-for (const dialog of [editor, confirmation]) {
+// Shows a freshly minted key once, while it is the only time the operator
+// gets to copy it: the card behind keeps it hidden behind Reveal/Copy.
+function showKey(client, key, rotation = false) {
+  $('key-reveal-title').textContent = rotation ? 'New API key' : 'Client created';
+  $('key-reveal-text').textContent = rotation
+    ? 'The previous key for ' + client.name + ' no longer works. Update it wherever ' + client.name + ' calls the bridge.'
+    : client.name + ' is ready. Copy its API key now and store it somewhere safe.';
+  const input = $('key-reveal-value');
+  input.value = key;
+  $('key-reveal-status').textContent = '';
+  keyReveal.showModal();
+  input.select();
+}
+
+$('key-reveal-copy').addEventListener('click', () => run($('key-reveal-copy'), async () => {
+  const input = $('key-reveal-value');
+  input.select();
+  await copy(input.value);
+  $('key-reveal-status').textContent = 'API key copied.';
+}, $('key-reveal-status')));
+
+for (const dialog of [editor, keyReveal, confirmation]) {
   dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close());
 }
 confirmation.addEventListener('cancel', event => {
@@ -521,15 +544,18 @@ function showEditor(client, domain) {
 }
 
 submit($('client-form'), async form => {
-  const path = state.editing ? '/clients/' + state.editing.id : '/clients';
-  await api(path, state.editing ? 'PUT' : 'POST', {
-    name: form.get('name'), scope: state.editing?.managedCount ? state.editing.scope : scopeHost(form, state.editingDomain),
-    descendants: state.editing?.managedCount ? state.editing.descendants : form.has('descendants'),
+  const editing = state.editing;
+  const path = editing ? '/clients/' + editing.id : '/clients';
+  const client = await api(path, editing ? 'PUT' : 'POST', {
+    name: form.get('name'), scope: editing?.managedCount ? editing.scope : scopeHost(form, state.editingDomain),
+    descendants: editing?.managedCount ? editing.descendants : form.has('descendants'),
     permissions: form.getAll('permissions')
   });
   editor.close();
   await showClients();
-  message('Client saved.');
+  message(editing ? 'Client saved.' : '');
+  // A new client is the only moment its generated key exists in the browser.
+  if (!editing) showKey(client, (await api('/clients/' + client.id + '/key')).secret);
 }, $('editor-error'));
 
 async function showClients() {
@@ -594,7 +620,11 @@ function clientCard(client, domain, expanded) {
       await showClients();
     }, 'quiet'),
     button('Rotate key', () => confirmAction('Rotate API key?', 'The current key for ' + client.name + ' will stop working immediately.', 'Rotate key',
-      async () => { await api(endpoint + '/rotate', 'POST'); await showClients(); message('API key rotated.'); }), 'quiet'),
+      async () => {
+        await api(endpoint + '/rotate', 'POST');
+        await showClients();
+        showKey(client, (await api(endpoint + '/key')).secret, true);
+      }), 'quiet'),
     remove
   );
   head.append(title, actions);
