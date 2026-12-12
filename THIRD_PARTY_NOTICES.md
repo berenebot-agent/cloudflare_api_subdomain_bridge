@@ -10,15 +10,15 @@ stages, test tooling and CI images are not shipped; see
 
 | Component | Version / origin | License | Link |
 | --- | --- | --- | --- |
-| SQLite (`libsqlite3-0`) | 3.40.1 (Debian bookworm) | Public domain | [sqlite.org/copyright](https://www.sqlite.org/copyright.html) |
-| `ca-certificates` (Mozilla CA bundle) | Debian bookworm | MPL-2.0 for the bundle; individual CA policies vary | [MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0/) |
-| `debian:bookworm-slim` base image | Debian 12 | Mixed DFSG licences (GPL, LGPL, BSD, MIT, …) | [debian.org/legal](https://www.debian.org/legal/) |
+| SQLite (`libsqlite3-0`) | 3.40.1 (Debian bookworm; copied from the builder) | Public domain | [sqlite.org/copyright](https://www.sqlite.org/copyright.html) |
+| `ca-certificates` (Mozilla CA bundle) | Debian bookworm (copied from the builder) | MPL-2.0 for the bundle; individual CA policies vary | [MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0/) |
+| Google distroless base (`gcr.io/distroless/base-debian12`) | Debian 12; Google rebuilds daily | Apache-2.0 for distroless; mixed DFSG licences (GPL, LGPL, BSD, MIT, …) for the included Debian packages | [distroless](https://github.com/GoogleContainerTools/distroless) |
 
-The release image also upgrades base packages at build time, so the exact set
-of Debian packages and their versions in a given image is whatever the Debian
-security archive held on that build date. The authoritative list and licence
-texts for a specific image are in `/usr/share/doc/*/copyright` inside the
-container.
+The runtime image is built on Google's distroless base, which Google rebuilds
+daily from Debian 12 packages, so the exact set of Debian packages and their
+versions in a given image is whatever that day's rebuild contained. The
+authoritative list and licence texts for a specific image are in
+`/usr/share/doc/*/copyright` inside the container.
 
 ## Go modules
 
@@ -45,15 +45,17 @@ distribute" it in source or binary form. Nothing imposes obligations that flow
 through to this project or to operators. The Debian packaging is separately
 licensed under the terms recorded in its `copyright` file.
 
-## Debian base image
+## Distroless base image
 
-`debian:bookworm-slim` is distributed under the Debian Free Software
-Guidelines. Each package carries its own licence in
-`/usr/share/doc/<package>/copyright`; the Debian base distribution metadata is
-covered by the [Debian Social Contract](https://www.debian.org/social_contract)
-and its licence texts are aggregated in `/usr/share/common-licenses/` inside
-the image. Redistributing a modified image means redistributing those packages'
-notices; the unmodified image from Debian keeps them in place.
+The runtime image uses Google's distroless `base-debian12` image (Apache-2.0),
+which assembles a minimal glibc filesystem from Debian 12 packages. Those
+packages are distributed under the Debian Free Software Guidelines. Each
+package carries its own licence in `/usr/share/doc/<package>/copyright`; the
+Debian base distribution metadata is covered by the [Debian Social
+Contract](https://www.debian.org/social_contract) and its licence texts are
+aggregated in `/usr/share/common-licenses/` inside the image. Redistributing a
+modified image means redistributing those packages' notices; the unmodified
+image from Google keeps them in place.
 
 ## Not shipped in the image
 

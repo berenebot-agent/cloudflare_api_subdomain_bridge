@@ -63,9 +63,14 @@ curl -fsS -b "$TMP/cookies" -H "X-Bridge-Admin: $CSRF" -X POST "$ADMIN/admin/api
 [ "$(status -b "$TMP/cookies" "$ADMIN/admin/api/session")" = 401 ] || fail "session survived logout"
 CSRF=$(login)
 curl -fsS -b "$TMP/cookies" -H "X-Bridge-Admin: $CSRF" -H "Content-Type: application/json" \
-  -X PUT -d '{"interval":0,"retention":7}' "$ADMIN/admin/api/settings/preferences" >/dev/null
-[ "$(docker exec "$NAME" stat -c %a /data)" = 700 ] || fail "data directory permissions"
-[ "$(docker exec "$NAME" stat -c %a /data/bridge.db)" = 600 ] || fail "database permissions"
+  -X PUT -d '{"interval":0,"retention":7,"timezone":"Europe/London"}' "$ADMIN/admin/api/settings/preferences" >/dev/null
+curl -fsS -b "$TMP/cookies" "$ADMIN/admin/api/settings" | grep -q '"timezone":"Europe/London"' || fail "timezone setting was not saved"
+# Stat from the builder image: the distroless runtime image has no shell
+# or coreutils of its own. The builder image is already pulled by the
+# docker build above.
+stats() { docker run --rm -v "$VOL:/data" golang:1.26-bookworm stat -c %a "/data/$1"; }
+[ "$(stats .)" = 700 ] || fail "data directory permissions"
+[ "$(stats bridge.db)" = 600 ] || fail "database permissions"
 
 docker rm -f "$NAME" >/dev/null
 start dedicated
@@ -75,7 +80,7 @@ start dedicated
 [ "$(status -b "$TMP/cookies" "$ADMIN/admin/api/session")" = 401 ] || fail "session survived restart"
 CSRF=$(login)
 curl -fsS -b "$TMP/cookies" "$ADMIN/admin/api/settings" | python3 -c \
-  'import json, sys; x=json.load(sys.stdin); assert x["settings"]["interval"] == 0; assert x["settings"]["retention"] == 7'
+  'import json, sys; x=json.load(sys.stdin); assert x["settings"]["interval"] == 0; assert x["settings"]["retention"] == 7; assert x["settings"]["timezone"] == "Europe/London"'
 
 docker rm -f "$NAME" >/dev/null
 # A bind mount the container cannot write (Docker creates ./data as root) is

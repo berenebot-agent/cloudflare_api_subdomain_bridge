@@ -101,6 +101,9 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          # Always re-pull the floating base/build tags so published images
+          # pick up distroless and golang rebuilds instead of stale cache.
+          pull: true
           tags: ${{ steps.kind.outputs.prerelease == 'false' && steps.meta-stable.outputs.tags || steps.meta-pre.outputs.tags }}
           labels: ${{ steps.kind.outputs.prerelease == 'false' && steps.meta-stable.outputs.labels || steps.meta-pre.outputs.labels }}
 

@@ -104,7 +104,7 @@ The bridge queries Cloudflare every five minutes by default and schedules a refr
 
 Delete a managed resource individually, delete a client with an empty ledger, or review and confirm **Delete client and resources**. Bulk cleanup disables the client first, removes dependent routes, rules and hostnames before their parent resources, and stops at the first failure. Inspect the remaining items and retry. If Cloudflare drift blocks deletion, review and resolve it in Cloudflare. Administrative cleanup never deletes unmanaged records.
 
-Expand **Recent activity** to see the latest operations and outcomes. Settings controls activity retention and clearing. The activity storage estimate is distinct from actual database file size, including SQLite's WAL and shared-memory sidecars. Clearing history removes activity records and leaves the database files allocated for reuse.
+Expand **Recent activity** to see the latest operations and outcomes. Settings controls activity retention and clearing, and a timezone selector (default UTC) that drives server log timestamps and the times shown in the console; it is stored with the other settings in SQLite. The activity storage estimate is distinct from actual database file size, including SQLite's WAL and shared-memory sidecars. Clearing history removes activity records and leaves the database files allocated for reuse.
 
 ## Credentials, backups, and upgrades
 

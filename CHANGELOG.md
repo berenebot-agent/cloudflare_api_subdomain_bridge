@@ -7,6 +7,12 @@ All notable changes are documented here. This project follows
 
 ### Added
 
+- Admin timezone setting: an IANA zone (default UTC) chosen in Settings,
+  stored with the other settings in SQLite, and used for server log
+  timestamps and times shown in the console. Tzdata is embedded in the
+  binary, so named zones resolve on the runtime image without system
+  zoneinfo.
+
 - `CONTRIBUTING.md` (development commands, hermetic-test rule, generated
   `openapi.json`, Dockerfile `COPY` gotcha, release procedure) and
   `THIRD_PARTY_NOTICES.md` covering only the components shipped in the release
@@ -25,6 +31,15 @@ All notable changes are documented here. This project follows
   clean-install Docker smoke test in `tests/docker/smoke.sh`.
 - CI workflow running gofmt, vet, tests, and race tests on pushes and pull
   requests (previously tests ran only on release tags).
+
+### Changed
+
+- Runtime image moved from `debian:bookworm-slim` + an `apt-get upgrade`
+  layer to Google's distroless glibc base, with `libsqlite3.so.0` and the
+  CA bundle copied explicitly from the builder. Roughly a quarter of the
+  previous image size on the same measurement, no shell or package manager
+  in the runtime image, UID 10001 unchanged. The release workflow now
+  always re-pulls base/build images (`pull: true`).
 
 ### Fixed (release hardening)
 
