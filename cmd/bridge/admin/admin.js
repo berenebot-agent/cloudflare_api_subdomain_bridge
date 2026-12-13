@@ -581,18 +581,11 @@ async function showClients() {
     list.replaceChildren(el('p', 'No clients yet.', 'card'));
     return;
   }
-  const table = el('table', null, 'client-table');
-  const head = el('thead');
-  const headings = el('tr');
-  for (const label of ['Client', 'Permissions', 'API key', 'Actions']) headings.append(el('th', label));
-  head.append(headings);
-  const body = el('tbody');
-  const rows = clients.map(client => clientRows(client, domain, expanded)).flat();
-  body.append(...rows);
-  table.append(head, body);
-  const scroll = el('div', null, 'client-table-scroll');
-  scroll.append(table);
-  list.replaceChildren(scroll);
+  const body = el('div', null, 'client-list-body');
+  const head = el('div', null, 'grid-head');
+  for (const label of ['Client', 'Permissions', 'API key', 'Actions']) head.append(el('span', label));
+  body.append(head, ...clients.flatMap(client => clientRows(client, domain, expanded)));
+  list.replaceChildren(body);
 }
 
 function detailPanel(id, label, load, open) {
@@ -616,8 +609,8 @@ function detailPanel(id, label, load, open) {
 
 function clientRows(client, domain, expanded) {
   const endpoint = '/clients/' + client.id;
-  const row = el('tr', null, 'client-row');
-  const name = el('td', null, 'client-name');
+  const card = el('article', null, 'client-card');
+  const name = el('div', null, 'client-name');
   const title = el('div', null, 'client-title');
   title.append(el('strong', client.name), badge(client.disabled ? 'Disabled' : 'Enabled', client.disabled ? 'attention' : 'good'));
   name.append(title, el('span', client.scope, 'client-scope'),
@@ -656,9 +649,9 @@ function clientRows(client, domain, expanded) {
       }), 'quiet'),
     remove
   );
-  const actionCell = el('td', null, 'client-actions-cell');
+  const actionCell = el('div', null, 'client-actions-cell');
   actionCell.append(actions);
-  const tags = el('td', null, 'tags');
+  const tags = el('div', null, 'tags');
   for (const permission of client.permissions || []) tags.append(el('span', labels[permission], 'tag'));
   if (!tags.childElementCount) tags.append(el('span', 'No permissions enabled', 'tag'));
   const resourcePanelID = 'resources-' + client.id;
@@ -669,16 +662,16 @@ function clientRows(client, domain, expanded) {
   }, expanded.has(resourcePanelID));
   resources.dataset.resourceId = client.id;
   resources.querySelector('summary').append(refreshButton(client, resources));
-  const keyCell = el('td');
+  const keyCell = el('div', null, 'key-cell');
   keyCell.append(secretControls('API key', endpoint + '/key'));
-  row.append(name, tags, keyCell, actionCell);
-  const details = el('tr', null, 'client-details');
-  const detailCell = el('td');
-  detailCell.colSpan = 4;
-  detailCell.append(resources,
+  // Detail panels sit side by side and span the full card width, so a wide
+  // screen reads Resources and Recent activity in parallel rather than
+  // stacking one narrow column under another.
+  const details = el('div', null, 'client-resources');
+  details.append(resources,
     detailPanel(activityPanelID, 'Recent activity', body => showActivity(endpoint, body), expanded.has(activityPanelID)));
-  details.append(detailCell);
-  return [row, details];
+  card.append(name, tags, keyCell, actionCell, details);
+  return card;
 }
 
 // Reloads one client's resources from live Cloudflare state. Inventory is
