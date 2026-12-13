@@ -1,0 +1,5 @@
+RUN cloudflare-subdomain-bridge/cmd/bridge
+TESTMAIN start
+BEGIN cmd/bridge/main_test.go:55 TestAuthMinimumKeyLength
+TEST PASS TestAuthMinimumKeyLength 40
+BEGIN cmd/bridge/main_test.go:161 TestStorePutAllAtomic

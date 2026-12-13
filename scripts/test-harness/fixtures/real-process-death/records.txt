@@ -1,0 +1,5 @@
+RUN cloudflare-subdomain-bridge/cmd/bridge
+TESTMAIN start
+BEGIN cmd/bridge/testreport.probe_test.go:48 TestCrashOS
+NOTE TestCrashOS about to SIGKILL this process from inside TestCrashOS
+DIED process probe killed the process

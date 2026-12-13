@@ -139,19 +139,36 @@ This version does not import environment-based clients or credentials. If the ad
 bash tests/docker/smoke.sh
 ```
 
-For a faster loop with run metadata, an on-disk full log and an append-only
-ledger, use the runner (same containerised toolchain):
+For the layered-output runner (same containerised toolchain):
 
 ```sh
-scripts/test.sh                # full offline suite
-scripts/test.sh -race          # race gate
-scripts/test.sh -run TestDNS   # one test / one group
+scripts/test.sh                       # full offline suite
+scripts/test.sh -race                 # race gate
+scripts/test.sh -run TestDNS          # filter, exactly as `go test -run`
+scripts/test.sh --exact TestDNSSameTypeRecordsAllowed
+scripts/test.sh --last                # reprint the newest summary
+scripts/test.sh --full <test>         # one test's detail log
+scripts/test.sh --prune --keep 5      # delete all but the 5 newest runs
 ```
 
-It writes `.test-artifacts/run-<stamp>.log` (full detail) and
-`.test-artifacts/ledger.tsv` (one row per run). See
-[docs/testing-performance.md](docs/testing-performance.md) for the measured
-baseline and why the suite is shaped the way it is.
+It writes every detail into a per-run folder under `.test-artifacts/` and prints
+only a short summary:
+
+| File | Contents |
+| --- | --- |
+| `latest/summary.txt` | counts, elapsed time, first failures inline, run path |
+| `latest/failures.txt` | every failure/error with test identity and `file:line` |
+| `latest/detail/<suite>/<test>.log` | each test's own output and notes |
+| `latest/raw.log` | the engine's complete unfiltered `go test -v` output |
+| `latest/meta.txt`, `latest/tests.txt` | run metadata; per-test status |
+| `history.tsv` | append-only ledger, one row per run |
+
+`latest` links to the newest run; runs are retained by default. **When something
+fails, read the run folder — do not re-run to see more.** A test that dies
+mid-run is reported as `ERROR` against its own source line, never as a pass.
+See [docs/testing-performance.md](docs/testing-performance.md) for the measured
+baseline and [docs/decisions.md](docs/decisions.md) for why the runner looks
+the way it does.
 
 The Go suite uses a mock Cloudflare server. The Docker smoke test uses disposable containers and storage. Follow the [live acceptance guide](tests/live/README.md) for live API and Cloudflare checks before release.
 

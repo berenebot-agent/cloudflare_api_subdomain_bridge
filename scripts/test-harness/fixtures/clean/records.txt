@@ -1,0 +1,6 @@
+RUN cloudflare-subdomain-bridge/cmd/bridge
+TESTMAIN start
+BEGIN cmd/bridge/testreport_test.go:197 TestAuthMinimumKeyLength
+TEST PASS TestAuthMinimumKeyLength 50
+SUMMARY 1 1 0
+TESTMAIN done

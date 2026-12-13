@@ -1,0 +1,14 @@
+=== RUN   TestAuthMinimumKeyLength
+--- PASS: TestAuthMinimumKeyLength (0.04s)
+=== RUN   TestStorePutAllAtomic
+panic: runtime error: invalid memory address or nil pointer dereference [recovered, repanicked]
+
+goroutine 42 [running]:
+testing.tRunner.func1.2({0x8, 0x9})
+	/usr/local/go/src/testing/testing.go:1974 +0x232
+cloudflare-subdomain-bridge/cmd/bridge.TestStorePutAllAtomic(0xc0000b2000)
+	/src/cmd/bridge/main_test.go:161 +0x44
+testing.tRunner(0xc0000b2000, 0x7f00df8a5f78)
+	/usr/local/go/src/testing/testing.go:2036 +0xea
+FAIL	cloudflare-subdomain-bridge/cmd/bridge	0.070s
+FAIL

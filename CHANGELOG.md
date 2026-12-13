@@ -7,6 +7,17 @@ All notable changes are documented here. This project follows
 
 ### Changed
 
+- The test runner is now the single entry point and prints only a short
+  summary. Every run writes a layered run folder under `.test-artifacts/`
+  (`latest` links to the newest): `summary.txt` (counts, elapsed, first
+  failures inline), `failures.txt` (every failure with `file:line`),
+  `detail/<suite>/<test>.log`, the unfiltered `raw.log`, plus `meta.txt`,
+  `tests.txt` and an append-only `history.tsv`. **Read the run folder instead
+  of re-running to see more.** New flags: `--last` (reprint the newest summary
+  without running), `--full <test>`, `--exact <test>`, `--prune --keep N`, and a
+  wall-clock timeout. The existing invocation contract is unchanged
+  (`-run X`, `-- <go test args>`, `-race`, bare invocation → `./...`).
+
 - The offline test suite runs roughly **4–5× faster** (in-container ~6.6 s →
   ~1.1 s; wall clock through the Docker wrapper ~9 s → ~2.3 s) with the same
   tests and assertions. The dominant cost was a per-test SQLite fsync when each
@@ -18,6 +29,14 @@ All notable changes are documented here. This project follows
   [docs/testing-performance.md](docs/testing-performance.md).
 
 ### Added
+
+- A test that dies mid-run (panic, `SIGKILL`, timeout) is reported as **ERROR**
+  against its own source line instead of being silently absent, and a
+  whole-file load failure is a standalone **CRASH** row. The runner cross-checks
+  its own record count against the suite's summary and prints `COUNT MISMATCH`
+  (never `PASS`) if they disagree. `scripts/test-runner-harness.sh` is the
+  offline fixture gate for the runner; crash probes (`-tags crashprobe`)
+  produce genuine mid-test deaths and never appear in the normal suite.
 
 - The API reference served at `/` and `/docs` now shows an **Administrator
   sign-in** button linking to `/admin`, so a human who opens the bare bridge

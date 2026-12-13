@@ -1,0 +1,5 @@
+RUN cloudflare-subdomain-bridge/cmd/bridge
+TESTMAIN start
+BEGIN cmd/bridge/testreport.probe_test.go:26 TestCrashGoroutine
+NOTE TestCrashGoroutine about to die in a goroutine from inside TestCrashGoroutine
+DIED goroutine probe goroutine died

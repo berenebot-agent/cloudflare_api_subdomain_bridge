@@ -1,0 +1,4 @@
+=== RUN   TestCrashOS
+signal: killed
+FAIL	cloudflare-subdomain-bridge/cmd/bridge	0.055s
+FAIL

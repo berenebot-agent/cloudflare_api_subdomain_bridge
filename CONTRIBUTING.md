@@ -34,11 +34,25 @@ pinned container through the wrapper:
 ./cloudflare-go.sh build -o bridge ./cmd/bridge
 ```
 
-`scripts/test.sh` runs the same containerised toolchain and adds host-aware
-sizing, an always-on full log plus a one-line summary, run metadata and an
-append-only ledger; `scripts/test.sh -run TestDNS` is the fast local loop. The
-baseline and the reasoning behind the suite's shape live in
-[docs/testing-performance.md](docs/testing-performance.md).
+`scripts/test.sh` is the single entry point: it runs the same containerised
+toolchain, writes every detail into a per-run folder under `.test-artifacts/`,
+and prints only a short summary. `scripts/test.sh -run TestDNS` is the fast
+local loop.
+
+**When a test fails, read the run folder — never re-run to see more.**
+
+```sh
+scripts/test.sh --last                     # reprint the newest summary
+cat .test-artifacts/latest/failures.txt    # every failure, with file:line
+scripts/test.sh --full <test>              # one test's detail log
+```
+
+Layout: `summary.txt` (L1), `failures.txt` (L2), `detail/<suite>/<test>.log` and
+`raw.log` (L3), plus `meta.txt`, `tests.txt` and `history.tsv`. `latest` links
+to the newest run; runs are retained (`--prune --keep N` to delete). The
+baseline, the runner's design and the crash-attribution rules live in
+[docs/testing-performance.md](docs/testing-performance.md) and
+[docs/decisions.md](docs/decisions.md).
 
 Formatting is a CI gate. Before pushing, confirm it is clean — a clean run
 prints nothing:
@@ -61,6 +75,16 @@ language floor; do not bump it as a drive-by change.
 - Propose the smallest check that would catch the regression rather than
   running every lane. The scope-bypass battery is the one suite where
   exhaustive cases are the point.
+- Every top-level test opens with `b := begin(t)` and `defer b.end()`. The
+  reporting protocol uses that bracket to attribute output and to detect a test
+  that died mid-run; `TestSuiteFilesHaveBrackets` fails the build if a new test
+  forgets it. Assert with `b.fail` / `b.errorf` (they record the failure's
+  `file:line` before failing the test) and use `b.note` for diagnostics that
+  belong in the test's own log.
+- `scripts/test-runner-harness.sh` is the offline gate for the runner itself:
+  it exercises clean, crash, load-failure, timeout and count-drift fixtures
+  against the real formatting path. Run it after touching `scripts/test.sh` or
+  `scripts/test-format.py`.
 - Container-level changes should also pass `bash tests/docker/smoke.sh`.
 
 ## Things that break silently

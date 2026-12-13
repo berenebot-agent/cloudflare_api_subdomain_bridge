@@ -1,0 +1,3 @@
+RUN cloudflare-subdomain-bridge/cmd/bridge
+TESTMAIN start
+BEGIN cmd/bridge/admin_test.go:33 TestAdminTimezoneSetting

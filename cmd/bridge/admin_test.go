@@ -125,6 +125,8 @@ func (a *adminTest) key(id string) string {
 }
 
 func TestAdministrationAuthenticationAndListenerSeparation(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cfg, err := LoadConfigFrom([]string{"BRIDGE_ADMIN_USERNAME=admin", "BRIDGE_ADMIN_PASSWORD=" + adminPassword})
 	if err != nil || cfg.Listen != "0.0.0.0:8080" || cfg.AdminListen != "" || cfg.Token != "" {
 		t.Fatalf("fresh configuration: %v", err)
@@ -178,6 +180,8 @@ func TestAdministrationAuthenticationAndListenerSeparation(t *testing.T) {
 }
 
 func TestAdminConfigurationClientLifecycleAndRestore(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/zones/zone/dns_records" && r.Header.Get("Authorization") == "Bearer reduced-cloudflare-token" {
 			w.WriteHeader(403)
@@ -303,6 +307,8 @@ func TestAdminConfigurationClientLifecycleAndRestore(t *testing.T) {
 // The admin timeline must explain a failed call without replaying it, so the
 // audit row carries the response message as well as the status code.
 func TestActivityRowsRecordFailureReason(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if !upstreamSetup(w, r) {
 			cfok(w, []any{})
@@ -322,6 +328,8 @@ func TestActivityRowsRecordFailureReason(t *testing.T) {
 }
 
 func TestAdminTimezoneSetting(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	defer setTimezone("UTC")
 	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if upstreamSetup(w, r) {
@@ -394,6 +402,8 @@ func TestAdminTimezoneSetting(t *testing.T) {
 }
 
 func TestAdminRefreshAndCleanupRetries(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	name := "app.preview.example.com"
 	dns := DNSRecord{ID: "bridge-record", Name: name, Type: "A", Content: "192.0.2.4", TTL: 1}
 	external := DNSRecord{ID: "manual-record", Name: name, Type: "TXT", Content: "outside"}
@@ -510,6 +520,8 @@ func TestAdminRefreshAndCleanupRetries(t *testing.T) {
 }
 
 func TestClientRefreshQueuesInventory(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if !upstreamSetup(w, r) {
 			cfok(w, []any{})
@@ -539,12 +551,16 @@ func TestClientRefreshQueuesInventory(t *testing.T) {
 }
 
 func TestClientRefreshRequiresConnection(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {})
 	a.login()
 	a.call("POST", "/clients/unknown/refresh", nil, 409, nil)
 }
 
 func TestRefreshDiscardsOlderResults(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	entered, release := make(chan struct{}), make(chan struct{})
 	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if upstreamSetup(w, r) {
@@ -578,6 +594,8 @@ func TestRefreshDiscardsOlderResults(t *testing.T) {
 }
 
 func TestLegacyLedgerIsPreserved(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	db, err := OpenStore(filepath.Join(t.TempDir(), "bridge.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -602,6 +620,8 @@ func TestLegacyLedgerIsPreserved(t *testing.T) {
 }
 
 func TestBulkCleanupDependencyOrderAndPartialProgress(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	operations := make(chan string, 8)
 	failOnce := true
 	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
@@ -665,6 +685,8 @@ func TestBulkCleanupDependencyOrderAndPartialProgress(t *testing.T) {
 }
 
 func TestMaintenanceInitialAndManualRefresh(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	requests := make(chan struct{}, 8)
 	a := newAdminTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if upstreamSetup(w, r) {

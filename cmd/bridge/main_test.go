@@ -52,6 +52,8 @@ func cfok(w http.ResponseWriter, result any) {
 	json.NewEncoder(w).Encode(map[string]any{"success": true, "result": result})
 }
 func TestAuthMinimumKeyLength(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	short := strings.Repeat("c", 24)
 	s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) { cfok(w, []any{}) })
 	s.cfg.Clients = []Client{{ID: "shortkey", Name: "shortkey", Key: short, Scope: "short.example.com", Descendants: true, Permissions: []string{"dns"}}}
@@ -64,6 +66,8 @@ func TestAuthMinimumKeyLength(t *testing.T) {
 }
 
 func TestScopeRecheckBlocksStaleAuthority(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/zones/zone/workers/routes":
@@ -93,6 +97,8 @@ func TestScopeRecheckBlocksStaleAuthority(t *testing.T) {
 }
 
 func TestTunnelHostnameDeleteResumes(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	dnsPresent := true
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -133,6 +139,8 @@ func TestTunnelHostnameDeleteResumes(t *testing.T) {
 }
 
 func TestDNSPriorityZeroAndProxiedFalseSerialized(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	var got map[string]any
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
@@ -156,6 +164,8 @@ func TestDNSPriorityZeroAndProxiedFalseSerialized(t *testing.T) {
 }
 
 func TestStorePutAllAtomic(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	s, e := openTestStore(filepath.Join(t.TempDir(), "db.sqlite"))
 	if e != nil {
 		t.Fatal(e)
@@ -177,6 +187,8 @@ func TestStorePutAllAtomic(t *testing.T) {
 }
 
 func TestStoreGetFailsClosedOnError(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	s, e := openTestStore(filepath.Join(t.TempDir(), "db.sqlite"))
 	if e != nil {
 		t.Fatal(e)
@@ -191,6 +203,8 @@ func TestStoreGetFailsClosedOnError(t *testing.T) {
 }
 
 func TestEmailPaginationPageSize(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	var perPage string
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
@@ -211,6 +225,8 @@ func TestEmailPaginationPageSize(t *testing.T) {
 }
 
 func TestWorkerUploadsUnderItsLabel(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	// Retain the exact operator-selected name, reserving it before upload.
 	var uploadPath, subdomainPath, reservedName string
 	cf := func(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +277,8 @@ func TestWorkerUploadsUnderItsLabel(t *testing.T) {
 // A client cannot overwrite an unmanaged or foreign Cloudflare Worker by
 // supplying its name as the label. No mutating request may reach Cloudflare.
 func TestWorkerCreateRejectsExistingCloudflareWorker(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	mutations := 0
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/accounts/account/workers/scripts" {
@@ -278,6 +296,8 @@ func TestWorkerCreateRejectsExistingCloudflareWorker(t *testing.T) {
 }
 
 func TestWorkerCreateRejectsStoredNameCollision(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	upstreamCalls := 0
 	s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		upstreamCalls++
@@ -296,6 +316,8 @@ func TestWorkerCreateRejectsStoredNameCollision(t *testing.T) {
 // A competing Worker created after the list preflight must be rejected by
 // Cloudflare's dedicated CREATE endpoint, without uploading or deleting it.
 func TestWorkerCreateReservationConflictNeverOverwritesOrDeletes(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	uploads, deletes, reservations := 0, 0, 0
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -325,6 +347,8 @@ func TestWorkerCreateReservationConflictNeverOverwritesOrDeletes(t *testing.T) {
 }
 
 func TestWorkerCreateFailedUploadRollsBackReservation(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	uploads, deletes := 0, 0
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -353,6 +377,8 @@ func TestWorkerCreateFailedUploadRollsBackReservation(t *testing.T) {
 }
 
 func TestWorkerCreateFailsClosedWhenListUnavailable(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	writes := 0
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -372,6 +398,8 @@ func TestWorkerCreateFailsClosedWhenListUnavailable(t *testing.T) {
 }
 
 func TestWorkerMockRejectsUnexpected(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/accounts/account/workers/scripts/cfb-hermes-x":
@@ -399,6 +427,8 @@ func TestWorkerMockRejectsUnexpected(t *testing.T) {
 }
 
 func TestEmailDriftOnActionChange(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/zones/zone/email/routing/rules/rule1":
@@ -423,6 +453,8 @@ func TestEmailDriftOnActionChange(t *testing.T) {
 }
 
 func TestDNSManagedRecordFailClosed(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/zones/zone/dns_records/a1":
@@ -442,6 +474,8 @@ func TestDNSManagedRecordFailClosed(t *testing.T) {
 }
 
 func TestDNSIsolationAndMutations(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	var mu sync.Mutex
 	mutations := 0
 	cf := func(w http.ResponseWriter, r *http.Request) {
@@ -499,6 +533,8 @@ func TestDNSIsolationAndMutations(t *testing.T) {
 }
 
 func TestDNSCreateRejectsExistingName(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	var mu sync.Mutex
 	mutations := 0
 	existing := []any{map[string]any{"id": "a1", "name": "app.hermes.example.com", "type": "CNAME", "content": "target.example.net"}}
@@ -526,6 +562,8 @@ func TestDNSCreateRejectsExistingName(t *testing.T) {
 }
 
 func TestDNSSameTypeRecordsAllowed(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cases := []struct {
 		name     string
 		existing []any
@@ -555,6 +593,8 @@ func TestDNSSameTypeRecordsAllowed(t *testing.T) {
 }
 
 func TestDNSCreateRejectsExactDuplicate(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	existing := []any{map[string]any{"id": "m1", "name": "app.hermes.example.com", "type": "MX", "content": "mx1.example.net", "priority": 10}}
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
@@ -575,6 +615,8 @@ func TestDNSCreateRejectsExactDuplicate(t *testing.T) {
 }
 
 func TestDNSCreateMapsUpstreamConflict(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
 			cfok(w, []any{})
@@ -592,6 +634,8 @@ func TestDNSCreateMapsUpstreamConflict(t *testing.T) {
 }
 
 func TestDNSNonexistentIDReturns404(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -610,6 +654,8 @@ func TestDNSNonexistentIDReturns404(t *testing.T) {
 	}
 }
 func TestTunnelOwnershipAndToken(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	calls := 0
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -659,6 +705,8 @@ func TestTunnelOwnershipAndToken(t *testing.T) {
 	}
 }
 func TestWorkerAndEmailOwnership(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/zones/zone/workers/routes", "/zones/zone/email/routing/rules", "/accounts/account/workers/scripts":
@@ -700,6 +748,8 @@ func TestWorkerAndEmailOwnership(t *testing.T) {
 	}
 }
 func TestDocsAndAuth(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) { cfok(w, []any{}) })
 	for _, p := range []string{"/docs", "/openapi.json", "/healthz"} {
 		w := req(s, "GET", p, "", "")
@@ -731,6 +781,8 @@ func TestDocsAndAuth(t *testing.T) {
 	}
 }
 func TestStorePersistentOwnership(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	s, e := openTestStore(path)
 	if e != nil {
@@ -757,6 +809,8 @@ func TestStorePersistentOwnership(t *testing.T) {
 }
 
 func TestTunnelTokenRefusesConfigDrift(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	tokenCalled := false
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -788,6 +842,8 @@ func TestTunnelTokenRefusesConfigDrift(t *testing.T) {
 }
 
 func TestRuleMatchesWorkerDestination(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	mk := func(action string, values ...string) json.RawMessage {
 		b, _ := json.Marshal(map[string]any{
 			"matchers": []any{map[string]any{"type": "literal", "field": "to", "value": "team@hermes.example.com"}},
@@ -820,6 +876,8 @@ func TestRuleMatchesWorkerDestination(t *testing.T) {
 }
 
 func TestEmailWorkerDestinationDrift(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/zones/zone/email/routing/rules/rule1":
@@ -843,6 +901,8 @@ func TestEmailWorkerDestinationDrift(t *testing.T) {
 }
 
 func TestWorkerCreateRollsBackOnPersistFailure(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	deleted := false
 	var s *Server
 	cf := func(w http.ResponseWriter, r *http.Request) {
@@ -883,6 +943,8 @@ func TestWorkerCreateRollsBackOnPersistFailure(t *testing.T) {
 // made publish, token and delete fail with 409 for every tunnel the bridge
 // created itself.
 func TestTunnelDisabledWarpRoutingDoesNotBlock(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	// Track the live ingress so a publish is reflected on the next config read,
 	// as Cloudflare would.
 	ingress := []any{map[string]any{"service": "http_status:404"}}
@@ -961,6 +1023,8 @@ func TestTunnelDisabledWarpRoutingDoesNotBlock(t *testing.T) {
 // TestTunnelEnabledWarpRoutingStillBlocks pins the guard's real purpose: an
 // actual enabled warp-routing configuration must still refuse the operation.
 func TestTunnelEnabledWarpRoutingStillBlocks(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/configurations"):
@@ -988,6 +1052,8 @@ func TestTunnelEnabledWarpRoutingStillBlocks(t *testing.T) {
 // TestWarpRoutingEnabledShapes pins the decoder directly, including the
 // fail-closed path for a shape the bridge does not recognise.
 func TestWarpRoutingEnabledShapes(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cases := []struct {
 		raw  string
 		want bool
@@ -1022,6 +1088,8 @@ func cf404(w http.ResponseWriter) {
 // relies on: lowercase ASCII/punycode only, label-aware suffix matching,
 // no zone-apex or sibling access, and exact-only clients.
 func TestHostnameScopeBattery(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	hermes := clients[0]
 	exact := Client{Name: "exact", Scope: "hermes.example.com", Descendants: false}
 	invalid := []string{
@@ -1101,6 +1169,8 @@ func FuzzValidHostScopeBoundary(f *testing.F) {
 }
 
 func TestDNSListExcludesMalformedNames(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		cfok(w, []any{
 			map[string]any{"id": "w1", "name": "*.hermes.example.com", "type": "A", "content": "198.51.100.1"},
@@ -1120,6 +1190,8 @@ func TestDNSListExcludesMalformedNames(t *testing.T) {
 // API even if a scope change later puts its hostname in another client's
 // scope: tunnel-managed state is never DNS-API editable by anyone.
 func TestDNSOtherOwnersTunnelRecordBlocked(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	mutations := 0
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {
@@ -1161,6 +1233,8 @@ func TestDNSOtherOwnersTunnelRecordBlocked(t *testing.T) {
 }
 
 func TestWorkerLabelRoutesReserved(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	calls := 0
 	s, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) { calls++; cfok(w, []any{}) })
 	w := req(s, "POST", "/api/v1/workers", clients[0].Key, `{"label":"routes","script":"export default {}"}`)
@@ -1170,6 +1244,8 @@ func TestWorkerLabelRoutesReserved(t *testing.T) {
 }
 
 func TestWorkerRouteCreateRollsBackOnPersistFailure(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	deleted := false
 	var s *Server
 	cf := func(w http.ResponseWriter, r *http.Request) {
@@ -1199,6 +1275,8 @@ func TestWorkerRouteCreateRollsBackOnPersistFailure(t *testing.T) {
 }
 
 func TestEmailCreateRollsBackOnPersistFailure(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	deleted := false
 	var s *Server
 	cf := func(w http.ResponseWriter, r *http.Request) {
@@ -1225,6 +1303,8 @@ func TestEmailCreateRollsBackOnPersistFailure(t *testing.T) {
 }
 
 func TestTunnelCreateRollsBackOnFailure(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	t.Run("config failure", func(t *testing.T) {
 		deleted := false
 		cf := func(w http.ResponseWriter, r *http.Request) {
@@ -1280,6 +1360,8 @@ func TestTunnelCreateRollsBackOnFailure(t *testing.T) {
 }
 
 func TestTunnelHostnamePublishRollsBackOnPersistFailure(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	puts, lastIngress := 0, -1
 	dnsDeleted := false
 	var s *Server
@@ -1324,6 +1406,8 @@ func TestTunnelHostnamePublishRollsBackOnPersistFailure(t *testing.T) {
 }
 
 func TestIdempotentDeletesAfterUpstream404(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	t.Run("worker", func(t *testing.T) {
 		cf := func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == "DELETE" {
@@ -1386,6 +1470,8 @@ func TestIdempotentDeletesAfterUpstream404(t *testing.T) {
 }
 
 func TestEmailValidationAndScopeRecheck(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cf := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
 			cfok(w, []any{})
@@ -1426,6 +1512,8 @@ func TestEmailValidationAndScopeRecheck(t *testing.T) {
 }
 
 func TestValidServiceRules(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	cases := []struct {
 		v    string
 		want bool
@@ -1445,6 +1533,8 @@ func TestValidServiceRules(t *testing.T) {
 }
 
 func TestStoreFilePermissions(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	s, e := OpenStore(path)
 	if e != nil {
@@ -1464,6 +1554,8 @@ func TestStoreFilePermissions(t *testing.T) {
 // user) must still start when the operator already supplied it, and a
 // missing one is created owner-only.
 func TestEnsureDataDir(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	root := t.TempDir()
 	missing := filepath.Join(root, "nested", "data")
 	if e := ensureDataDir(missing, filepath.Join(missing, "bridge.db")); e != nil {
@@ -1511,6 +1603,8 @@ func TestEnsureDataDir(t *testing.T) {
 // to boot: the process may lack CHOWN/FOWNER, or a user-namespace remap may
 // make even root unable to change ownership.
 func TestAdoptDataDir(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	root := t.TempDir()
 	missing := filepath.Join(root, "absent")
 	if e := adoptDataDir(missing, 10001, 10001); e != nil {
@@ -1556,6 +1650,8 @@ func TestAdoptDataDir(t *testing.T) {
 // short and placeholder-looking passwords, so the documented example must
 // actually boot the bridge.
 func TestReadmeQuickStartPasswordAccepted(t *testing.T) {
+	b := begin(t)
+	defer b.end()
 	readme, e := os.ReadFile("../../README.md")
 	if e != nil {
 		t.Fatal(e)

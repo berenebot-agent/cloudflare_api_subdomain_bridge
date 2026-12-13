@@ -1,0 +1,4 @@
+=== RUN   TestAuthMinimumKeyLength
+--- PASS: TestAuthMinimumKeyLength (0.05s)
+PASS
+ok  	cloudflare-subdomain-bridge/cmd/bridge	0.056s

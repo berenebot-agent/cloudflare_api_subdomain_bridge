@@ -1,0 +1,5 @@
+=== RUN   TestAuthMinimumKeyLength
+--- PASS: TestAuthMinimumKeyLength (0.04s)
+# cloudflare-subdomain-bridge/cmd/bridge [cloudflare-subdomain-bridge/cmd/bridge.test]
+cmd/bridge/probe_test.go:7:5: undefined: deliberate
+FAIL	cloudflare-subdomain-bridge/cmd/bridge [build failed]

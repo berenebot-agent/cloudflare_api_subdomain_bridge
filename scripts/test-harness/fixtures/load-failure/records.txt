@@ -1,0 +1,5 @@
+RUN cloudflare-subdomain-bridge/cmd/bridge
+TESTMAIN start
+BEGIN cmd/bridge/main_test.go:55 TestAuthMinimumKeyLength
+TEST PASS TestAuthMinimumKeyLength 40
+CRASH cmd/bridge/main_test.go:1 cloudflare-subdomain-bridge/cmd/bridge synthetic build failure

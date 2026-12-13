@@ -190,3 +190,82 @@ race gate passed twice.
   owned by another UID; add `-buildvcs=false`. This predates this work and
   affects the clean tree equally.
 
+
+---
+
+# Layered-output runner — 2026-12-13 (commit after `b64c9d0`)
+
+Implements the test-structure card. **No test was deleted, weakened or
+skipped, and no assertion changed.** 81 original tests still pass; 3 tests were
+added for the reporting helpers (84 total, 0 skips).
+
+## Measurement on the native runner (warm module + build cache)
+
+| Metric | Value |
+| --- | --- |
+| in-container `go test -count=1 ./...` (5 runs) | 1.107, 1.120, 1.129, 1.141, 1.156 s → **median 1.129 s** |
+| `scripts/test.sh` wall clock (5 runs) | 2.20, 2.33, 2.38, 2.41, 2.45 s → **median 2.38 s** |
+| runner `elapsed_ms` (in meta.txt) vs suite | 2385 ms wall; longest single test 90 ms |
+| test binary build, warm cache | ~1.0 s (`go test -c`) |
+| first-time cached image build | ~0 ms when `cloudflare-go:1.26` already exists |
+
+**Build/cache time vs suite time.** The ~1.25 s difference between the runner
+wall clock and `go test`'s own duration is fixed container overhead (`docker
+run` start, bind mounts, tmpfs cache rsync), not suite work: the suite's own
+reported duration is unchanged at **1.1–1.2 s** before and after this card.
+There is no measurable regression from the runner, and no suite change here —
+this card is structure only. `meta.txt` records `elapsed_ms` (whole run) and
+`suite_ms` (longest test) so a later optimisation pass can separate the two.
+
+Resource bounds: the container keeps its memory cap (`--memory`/`--memory-swap`,
+half of host RAM, 1–8 GiB), gains an explicit `--cpus` limit equal to the
+detected CPU count, and the whole execution step runs under a watchdog
+(`BRIDGE_TEST_TIMEOUT`, default 900 s) so a hung suite cannot hang the caller.
+
+## What changed
+
+1. **`cmd/bridge/testreport_test.go`** — emits machine-readable records
+   (`RUN`, `TESTMAIN`, `BEGIN`, `TEST`, `ASSERT`, `NOTE`, `CRASH`, `SUMMARY`)
+   from a `TestMain` that otherwise hands straight to `testing.Main`. Records go
+   to a file in the run folder (`BRIDGE_TEST_PROTOCOL=file`); the engine's own
+   output is untouched, so `raw.log` stays a verbatim `go test -v` log.
+   Inactive by default: an ordinary `go test` writes nothing.
+2. **`begin(t)` / `b.end()` brackets** — every top-level test is bracketed.
+   `TestSuiteFilesHaveBrackets` fails the build if a new test forgets.
+3. **`scripts/test.sh`** — one runner: preserves the old argument contract
+   (`-run X`, `-- <go test args>`, `-race`, no arguments → `./...`), adds
+   `--exact`, `--last`, `--full <test>`, `--prune --keep N`, and a timeout.
+4. **`scripts/test-format.py`** — the single reporting path: parses records and
+   the raw log, attributes output to brackets, writes the layered files, and
+   prints only the L1 summary.
+5. **`scripts/test-runner-harness.sh` + fixtures** — offline design gate: 40
+   assertions over a genuine captured run, a synthetic panic, a SIGKILL, a
+   whole-file load failure, two genuine probe deaths, count drift, timeout, and
+   the read-only flags. Only the execution step is swapped; formatting,
+   attribution, flags and pruning run for real.
+6. **Crash probes** (`cmd/bridge/testreport.probe_test.go`, `-tags crashprobe`)
+   produce genuine mid-test deaths; excluded from the normal suite so they never
+   appear as permanent skips.
+
+## Crash attribution (what the report guarantees)
+
+- An open `BEGIN` with no `TEST` record → **ERROR** for that test, with its
+  source line. A killed process is never reported as a pass.
+- A panic is attributed to the bracket that was open, and its first
+  `*_test.go:line` frame becomes the L2 source line.
+- A whole-file load failure is a standalone **CRASH** row, never folded into the
+  preceding test.
+- The runner's `SUMMARY` total is compared with the count the shell saw; a
+  disagreement prints **COUNT MISMATCH** and marks the counts unreliable (a
+  drifted report can never print `PASS`).
+
+## Handoff for the speed pass
+
+- Baseline to beat: **1.129 s** in-container suite, **2.38 s** runner wall.
+- Where the remaining time is: ~1.1 s of real test work (dominated by the same
+  per-test setup described above) plus ~1.25 s of fixed container overhead. The
+  suite change from the previous pass (`synchronous=OFF`) is still in place.
+- Read `meta.txt` (`elapsed_ms`, `suite_ms`) and `history.tsv` (per-run verdict
+  and duration) rather than timing by hand.
+- Do not change test semantics to win time; the layered report will show any
+  test that starts passing without running.
